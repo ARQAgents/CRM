@@ -4,7 +4,7 @@ Kokoro-82M (ONNX, q8, CPU). No API cost. Model (~90 MB) downloads on first run.
 
 ```
 npm install
-node cli.mjs script.txt out/voice.mp3 --voice am_puck --speed 1.0
+node cli.mjs script.txt out/voice.mp3 --speed 1.0          # default voice: af_heart
 node cli.mjs --samples samples        # one clip per candidate voice
 node cli.mjs --say "PEZA approved ₱2 billion"   # pronunciation check
 ```

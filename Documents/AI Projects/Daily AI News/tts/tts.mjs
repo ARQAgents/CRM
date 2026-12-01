@@ -11,7 +11,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 if (process.env.KOKORO_CACHE) env.cacheDir = process.env.KOKORO_CACHE; // put the model on D: on the G7
 
 const MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX";
-export const DEFAULTS = { voice: "am_michael", speed: 1.0, dtype: "q8", sentencePause: 0.28, paragraphPause: 0.7 };
+export const DEFAULTS = { voice: "af_heart", speed: 1.0, dtype: "q8", sentencePause: 0.28, paragraphPause: 0.7 };
 
 const ABBREV = new Set(["Mr.", "Mrs.", "Ms.", "Dr.", "Jr.", "Sr.", "St.", "vs.", "Inc.", "Corp.", "Co.", "U.S.", "U.K.", "No.", "e.g.", "i.e."]);
 
