@@ -1,6 +1,6 @@
 // Local, free TTS for the ARQAgents Daily AI News video (Kokoro-82M via ONNX, CPU only).
 // synthesize(script) -> WAV/MP3 + captions.json (per-sentence timings for the video).
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 if (process.env.KOKORO_CACHE) env.cacheDir = process.env.KOKORO_CACHE; // put the model on D: on the G7
 
 const MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX";
-export const DEFAULTS = { voice: "af_heart", speed: 1.0, dtype: "q8", sentencePause: 0.28, paragraphPause: 0.7 };
+export const DEFAULTS = { voice: "af_heart", speed: 1.0, dtype: "fp32", sentencePause: 0.28, paragraphPause: 0.7 };
 
 const ABBREV = new Set(["Mr.", "Mrs.", "Ms.", "Dr.", "Jr.", "Sr.", "St.", "vs.", "Inc.", "Corp.", "Co.", "U.S.", "U.K.", "No.", "e.g.", "i.e."]);
 
@@ -53,12 +53,12 @@ export function normalize(text) {
 export function segment(script, opts = DEFAULTS) {
   const out = [];
   const paragraphs = script.replace(/\r/g, "").split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
-  for (const para of paragraphs) {
+  for (const [p, para] of paragraphs.entries()) {
     const parts = para.split(/(\[pause(?:\s+[\d.]+)?\])/i);
     for (const part of parts) {
       const m = part.match(/^\[pause(?:\s+([\d.]+))?\]$/i);
       if (m) { if (out.length) out.at(-1).pauseAfter += m[1] ? parseFloat(m[1]) : 0.6; continue; }
-      for (const s of splitSentences(part.replace(/\s+/g, " ").trim())) out.push({ text: s, pauseAfter: opts.sentencePause });
+      for (const s of splitSentences(part.replace(/\s+/g, " ").trim())) out.push({ p, text: s, pauseAfter: opts.sentencePause });
     }
     if (out.length) out.at(-1).pauseAfter = Math.max(out.at(-1).pauseAfter, opts.paragraphPause);
   }
@@ -99,7 +99,7 @@ export async function synthesize(script, outPath, options = {}) {
     const audio = await tts.generate(normalize(seg.text), { voice: opts.voice, speed: opts.speed });
     rate = audio.sampling_rate;
     const samples = trimSilence(audio.audio, rate);
-    captions.push({ i, start: +t.toFixed(3), end: +(t + samples.length / rate).toFixed(3), text: seg.text });
+    captions.push({ i, p: seg.p, start: +t.toFixed(3), end: +(t + samples.length / rate).toFixed(3), text: seg.text });
     t += samples.length / rate + seg.pauseAfter;
     chunks.push(samples, new Float32Array(Math.round(seg.pauseAfter * rate)));
     opts.onProgress?.(i + 1, segs.length);
@@ -107,6 +107,11 @@ export async function synthesize(script, outPath, options = {}) {
   const pcm = peakNormalize(concat(chunks), 0.89); // about -1 dBFS
   const wavPath = outPath.replace(/\.mp3$/i, ".wav");
   writeFileSync(wavPath, encodeWav(pcm, rate));
+  // Social-video loudness: -16 LUFS integrated, true peak <= -1.5 dBTP (keeps the 24 kHz rate and duration)
+  const tmp = wavPath.replace(/\.wav$/i, ".raw.wav");
+  renameSync(wavPath, tmp);
+  execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-i", tmp, "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", String(rate), "-ac", "1", wavPath]);
+  unlinkSync(tmp);
   if (/\.mp3$/i.test(outPath)) {
     execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-i", wavPath, "-codec:a", "libmp3lame", "-b:a", "160k", outPath]);
   }

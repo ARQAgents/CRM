@@ -1,0 +1,72 @@
+{
+  "sample": true,
+  "date": "2026-11-30",
+  "intro": "Good morning! This is ARQ Agents Daily AI News for Monday, November 30. Here are the stories that moved overnight, around the world and here at home.",
+  "bridge": "Now, the news here at home.",
+  "stories": [
+    {
+      "region": "global",
+      "tag": "OpenAI halves reasoning costs",
+      "headline": "OpenAI's new reasoning model cuts the cost of complex tasks in half",
+      "script": "First, the global headlines. OpenAI released a new reasoning model that it says cuts the cost of complex tasks by half. Early testers report faster answers on coding and math, but independent benchmarks are still coming in, so treat the claims with care.",
+      "figure": { "value": "50%", "label": "lower cost on complex tasks" },
+      "why": "Cheaper reasoning makes AI assistants affordable for small businesses.",
+      "sources": ["OpenAI", "The Verge"]
+    },
+    {
+      "region": "global",
+      "tag": "$40B for Asian data centers",
+      "headline": "Nvidia and Gulf investors plan $40 billion in Asian AI data centers",
+      "script": "Next, Nvidia and a group of Middle Eastern investors announced a $40 billion plan to build AI data centers across Asia. The company says the first sites will open in 2028. For the region, that means more competition for land, power, and skilled engineers.",
+      "figure": { "value": "$40B", "label": "planned AI data centers in Asia" },
+      "why": "Southeast Asian countries will compete for these sites, including the Philippines.",
+      "sources": ["Reuters", "Bloomberg"]
+    },
+    {
+      "region": "global",
+      "tag": "EU AI Act enforcement guide",
+      "headline": "EU publishes its first enforcement guide for the AI Act",
+      "script": "In Europe, regulators published the first enforcement guide for the EU AI Act. Companies that sell AI tools to European customers must now label AI-generated content and keep records of how their models were trained. Filipino startups with European clients should take note.",
+      "figure": null,
+      "why": "Filipino firms serving EU clients must label AI content and keep training records.",
+      "sources": ["European Commission"]
+    },
+    {
+      "region": "global",
+      "tag": "Small model rivals giants",
+      "headline": "A small open model matches far larger systems on medical questions",
+      "script": "And in research, a team at Stanford showed a small open model matching much larger systems on medical questions. Smaller models matter because they can run on cheaper hardware, including laptops and local servers.",
+      "figure": { "value": "8B", "label": "parameters, runs on a laptop" },
+      "why": "Clinics could run private AI on their own computers, without sending data out.",
+      "sources": ["Stanford HAI", "arXiv"]
+    },
+    {
+      "region": "ph",
+      "tag": "₱1.2B AI training for BPO workers",
+      "headline": "DICT sets ₱1.2 billion for AI training of 50,000 BPO workers",
+      "script": "The DICT says the Philippines will spend ₱1.2 billion next year on AI training for 50,000 BPO workers. The program targets contact center agents whose jobs are most exposed to chatbots and automation.",
+      "figure": { "value": "50,000", "label": "BPO workers to be trained" },
+      "why": "The BPO sector is the Philippine job market most exposed to AI.",
+      "sources": ["DICT", "Philippine News Agency"]
+    },
+    {
+      "region": "ph",
+      "tag": "New PEZA zones in Cebu and Iloilo",
+      "headline": "PEZA approves three new economic zones in Cebu and Iloilo",
+      "script": "Meanwhile, PEZA approved three new economic zones in Cebu and Iloilo. They are not AI projects on paper, but each zone offers tax breaks for data centers and stable power connections. That's exactly what hyperscale operators look for when they choose a country.",
+      "figure": { "value": "3", "label": "new economic zones" },
+      "why": "Tax breaks and steady power are what data center builders look for first.",
+      "sources": ["PEZA", "BusinessWorld"]
+    },
+    {
+      "region": "ph",
+      "tag": "Luzon grid warning",
+      "headline": "DOE warns of possible yellow alerts on the Luzon grid next summer",
+      "script": "Finally, the DOE warned that Luzon's grid could face yellow alerts next summer as demand rises. Data centers use a lot of electricity, so power supply will decide how fast the AI industry can grow here.",
+      "figure": null,
+      "why": "Power supply limits how many data centers the country can host.",
+      "sources": ["Department of Energy", "Inquirer"]
+    }
+  ],
+  "outro": "That's it for today. If this was useful, follow the ARQ Agents page and share it with a friend who runs a business. We'll be back tomorrow at 7 AM with the next round of AI news. Salamat, and have a productive day!"
+}

@@ -1,0 +1,159 @@
+#!/usr/bin/env node
+// Build a day's HyperFrames project from an episode JSON:
+//   node build.mjs episode.json [outDir] [--render] [--skip-tts]
+// Steps: script -> local TTS (voice + sentence timings) -> scenes timed to the voice -> check -> (render).
+import { readFileSync, writeFileSync, mkdirSync, cpSync, existsSync } from "node:fs";
+import { join, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { execSync } from "node:child_process";
+import { W, H, introScene, storyScene, bridgeScene, outroScene, captionsScene, backdropScene, chromeScene } from "./templates.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const args = process.argv.slice(2);
+const flags = new Set(args.filter((a) => a.startsWith("--")));
+const [epPath, outArg] = args.filter((a) => !a.startsWith("--"));
+if (!epPath) { console.error("usage: node build.mjs episode.json [outDir] [--render] [--skip-tts]"); process.exit(1); }
+
+const ep = JSON.parse(readFileSync(epPath, "utf8"));
+validate(ep);
+const OUT = resolve(outArg ?? join(HERE, "out", ep.date));
+const VOICE_OFFSET = 0.8;   // intro animates a beat before the voice starts
+const TAIL = 1.6;           // hold on the outro after the last word
+const f = (n) => +(+n).toFixed(3);
+
+// ---- 1. blocks -> script (one paragraph per block) ----
+const global = ep.stories.filter((s) => s.region === "global");
+const ph = ep.stories.filter((s) => s.region === "ph");
+const ordered = [...global, ...ph];
+const blocks = [{ kind: "intro", text: ep.intro }];
+ordered.forEach((s, i) => {
+  if (s.region === "ph" && i === global.length && ep.bridge) blocks.push({ kind: "bridge", text: `${ep.bridge} [pause 1.4]` }); // hold the section card
+  blocks.push({ kind: "story", story: s, index: i, text: s.script });
+});
+blocks.push({ kind: "outro", text: ep.outro });
+const script = blocks.map((b) => b.text.replace(/\s*\n+\s*/g, " ").trim()).join("\n\n");
+
+mkdirSync(join(OUT, "assets", "fonts"), { recursive: true });
+mkdirSync(join(OUT, "compositions"), { recursive: true });
+cpSync(join(HERE, "assets", "fonts"), join(OUT, "assets", "fonts"), { recursive: true });
+writeFileSync(join(OUT, "script.txt"), script);
+writeFileSync(join(OUT, "episode.json"), JSON.stringify(ep, null, 2));
+
+// ---- 2. voice ----
+const voiceWav = join(OUT, "assets", "voice.wav");
+let meta;
+if (flags.has("--skip-tts") && existsSync(join(OUT, "assets", "voice.captions.json"))) {
+  meta = JSON.parse(readFileSync(join(OUT, "assets", "voice.captions.json"), "utf8"));
+} else {
+  const { synthesize } = await import("../tts/tts.mjs");
+  const t0 = Date.now();
+  meta = await synthesize(script, voiceWav, { onProgress: (d, n) => process.stdout.write(`\r  voice ${d}/${n}`) });
+  console.log(`\n  voice: ${meta.duration}s (${((Date.now() - t0) / 1000).toFixed(0)}s to render)`);
+}
+const caps = meta.captions.map((c) => ({ ...c, start: c.start + VOICE_OFFSET, end: c.end + VOICE_OFFSET }));
+if (Math.max(...caps.map((c) => c.p)) !== blocks.length - 1) throw new Error("paragraph count mismatch between script and voice");
+
+// ---- 3. scene timing: each block runs from its first word (minus a lead) to the next block's ----
+const TOTAL = f(VOICE_OFFSET + meta.duration + TAIL);
+const firstStart = (p) => Math.min(...caps.filter((c) => c.p === p).map((c) => c.start));
+const starts = blocks.map((_, p) => (p === 0 ? 0 : f(firstStart(p) - 0.35)));
+blocks.forEach((b, p) => { b.start = starts[p]; b.dur = f((p + 1 < blocks.length ? starts[p + 1] : TOTAL) - starts[p]); b.id = b.kind === "story" ? `s${b.index + 1}` : b.kind; });
+
+for (const b of blocks) {
+  const html =
+    b.kind === "intro" ? introScene({ id: b.id, dur: b.dur, date: ep.date, stories: ordered }) :
+    b.kind === "bridge" ? bridgeScene({ id: b.id, dur: b.dur }) :
+    b.kind === "outro" ? outroScene({ id: b.id, dur: b.dur }) :
+    storyScene({ id: b.id, dur: b.dur, story: b.story, index: b.index, total: ordered.length });
+  writeFileSync(join(OUT, "compositions", `${b.id}.html`), html);
+}
+writeFileSync(join(OUT, "compositions", "captions.html"), captionsScene({ id: "captions", dur: TOTAL, groups: captionGroups(caps) }));
+
+// ---- 4. root ----
+const storyBlocks = blocks.filter((b) => b.kind !== "intro" && b.kind !== "outro");
+const chromeStart = storyBlocks[0].start, chromeEnd = blocks.at(-1).start;
+const dateShort = new Date(ep.date + "T00:00:00+08:00").toLocaleDateString("en-US", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Manila" }).toUpperCase();
+writeFileSync(join(OUT, "compositions", "backdrop.html"), backdropScene({ id: "backdrop", dur: TOTAL, sample: !!ep.sample }));
+writeFileSync(join(OUT, "compositions", "chrome.html"), chromeScene({ id: "chrome", dur: f(chromeEnd - chromeStart), dateShort }));
+const host = (id, start, dur, track, z, kind = "graphics") =>
+  `      <div id="${id}" data-composition-id="${id}" data-composition-src="compositions/${id}.html" data-start="${start}" data-duration="${dur}" data-track-index="${track}" data-track-kind="${kind}" data-width="${W}" data-height="${H}" style="z-index:${z}"></div>`;
+const hosts = [
+  host("backdrop", 0, TOTAL, 0, 0),
+  host("chrome", chromeStart, f(chromeEnd - chromeStart), 1, 4),
+  ...blocks.map((b) => host(b.id, b.start, b.dur, 2, 3)),
+  host("captions", 0, TOTAL, 3, 6, "captions"),
+].join("\n");
+
+writeFileSync(join(OUT, "index.html"), `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=${W}, height=${H}" />
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { width: ${W}px; height: ${H}px; overflow: hidden; background: #0c0c0f; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="${TOTAL}" data-width="${W}" data-height="${H}">
+${hosts}
+      <audio id="voice" class="clip" src="assets/voice.wav" data-start="${VOICE_OFFSET}" data-duration="${meta.duration}" data-track-index="4" data-volume="1"></audio>
+    </div>
+    <script>
+      window.__timelines["main"] = gsap.timeline({ paused: true });
+    </script>
+  </body>
+</html>
+`);
+
+const pkg = { name: `arq-news-${ep.date}`, private: true, type: "module", scripts: { dev: "npx --yes hyperframes@0.10.4 preview", check: "npx --yes hyperframes@0.10.4 check", render: "npx --yes hyperframes@0.10.4 render" } };
+writeFileSync(join(OUT, "package.json"), JSON.stringify(pkg, null, 2));
+writeFileSync(join(OUT, "hyperframes.json"), JSON.stringify({ $schema: "https://hyperframes.heygen.com/schema/hyperframes.json", paths: { blocks: "compositions", assets: "assets" }, media: { autoProxy: true }, authoringSkill: "hyperframes" }, null, 2));
+writeFileSync(join(OUT, "meta.json"), JSON.stringify({ id: `arq-news-${ep.date}`, name: `ARQAgents Daily AI News ${ep.date}` }, null, 2));
+console.log(`  project: ${OUT}  (${TOTAL}s, ${blocks.length} scenes, ${caps.length} sentences)`);
+
+if (flags.has("--render")) {
+  execSync("npx --yes hyperframes@0.10.4 check", { cwd: OUT, stdio: "inherit" });
+  execSync(`npx --yes hyperframes@0.10.4 render --output "${join(OUT, `arq-daily-ai-news-${ep.date}.mp4`)}"`, { cwd: OUT, stdio: "inherit" });
+}
+
+// ---------- helpers ----------
+function captionGroups(sentences, maxWords = 6) {
+  const out = [];
+  for (const s of sentences) {
+    const ws = s.text.split(/\s+/).filter(Boolean);
+    const groups = [];
+    let cur = [];
+    for (const w of ws) {
+      cur.push(w);
+      if (cur.length >= maxWords || (cur.length >= 3 && /[,;:]$/.test(w))) { groups.push(cur); cur = []; }
+    }
+    if (cur.length) { if (cur.length <= 2 && groups.length) groups.at(-1).push(...cur); else groups.push(cur); }
+    const chars = groups.map((g) => g.join(" ").length + 2);
+    const total = chars.reduce((a, b) => a + b, 0);
+    let t = s.start;
+    groups.forEach((g, i) => {
+      const d = (s.end - s.start) * (chars[i] / total);
+      out.push({ text: g.join(" "), start: f(t), end: f(i === groups.length - 1 ? s.end + 0.15 : t + d) });
+      t += d;
+    });
+  }
+  // never overlap: a group ends where the next begins
+  for (let i = 0; i + 1 < out.length; i++) out[i].end = Math.min(out[i].end, out[i + 1].start);
+  return out;
+}
+
+function validate(e) {
+  const need = (cond, msg) => { if (!cond) throw new Error(`episode.json: ${msg}`); };
+  need(/^\d{4}-\d{2}-\d{2}$/.test(e.date), "date must be YYYY-MM-DD");
+  need(e.intro && e.outro, "intro and outro are required");
+  need(Array.isArray(e.stories) && e.stories.length >= 1, "at least one story");
+  for (const [i, s] of e.stories.entries()) {
+    need(["global", "ph"].includes(s.region), `story ${i + 1}: region must be global or ph`);
+    for (const k of ["tag", "headline", "script", "why"]) need(s[k], `story ${i + 1}: missing ${k}`);
+    need(s.headline.length <= 110, `story ${i + 1}: headline over 110 chars`);
+    need(s.why.length <= 120, `story ${i + 1}: why over 120 chars`);
+    need(s.tag.length <= 34, `story ${i + 1}: tag over 34 chars`);
+  }
+}
