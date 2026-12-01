@@ -2,7 +2,7 @@
 // Build a day's HyperFrames project from an episode JSON:
 //   node build.mjs episode.json [outDir] [--render] [--skip-tts]
 // Steps: script -> local TTS (voice + sentence timings) -> scenes timed to the voice -> check -> (render).
-import { readFileSync, writeFileSync, mkdirSync, cpSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, cpSync, existsSync, rmSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execSync } from "node:child_process";
@@ -115,7 +115,12 @@ console.log(`  project: ${OUT}  (${TOTAL}s, ${blocks.length} scenes, ${caps.leng
 
 if (flags.has("--render")) {
   execSync("npx --yes hyperframes@0.10.4 check", { cwd: OUT, stdio: "inherit" });
-  execSync(`npx --yes hyperframes@0.10.4 render --output "${join(OUT, `arq-daily-ai-news-${ep.date}.mp4`)}"`, { cwd: OUT, stdio: "inherit" });
+  const raw = join(OUT, "render.raw.mp4"), final = join(OUT, `arq-daily-ai-news-${ep.date}.mp4`);
+  execSync(`npx --yes hyperframes@0.10.4 render --output "${raw}"`, { cwd: OUT, stdio: "inherit" });
+  // The render mix lands around -19.5 LUFS; bring it to social loudness (-16 LUFS, -1.5 dBTP) without touching the picture.
+  execSync(`ffmpeg -y -loglevel error -i "${raw}" -c:v copy -af loudnorm=I=-16:TP=-1.5:LRA=11 -ar 48000 -c:a aac -b:a 192k -movflags +faststart "${final}"`);
+  rmSync(raw);
+  console.log(`  video: ${final}`);
 }
 
 // ---------- helpers ----------
