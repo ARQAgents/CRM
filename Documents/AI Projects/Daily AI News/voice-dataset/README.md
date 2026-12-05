@@ -24,7 +24,7 @@ Each line is `ID<tab>text`. Lines starting with `#` are section notes; don't rea
 - **Same energy all the way.** If you get tired or hoarse, stop. A tired voice in the data becomes a tired model.
 - **Half a second of silence** before and after each line. No breaths or "uhm" in the middle if you can help it.
 - **Drink water** (room temperature) between blocks of 25 lines. Avoid milk and coffee right before.
-- **Record one file per line**, named by its ID (`S1-001.wav`). I can build a simple recording page that shows one line at a time, records it, and names the file for you, which is much faster than cutting a long take in Audacity.
+- **Use the recording page** (below): it shows one line at a time, records lossless WAV with the browser's noise suppression and auto-gain turned off, and saves each take as `recordings/session-0N/<ID>.wav`.
 
 ## After each session
 
@@ -33,3 +33,25 @@ Put the WAVs in `recordings/session-01/` etc. I'll check every file for clipping
 ## Privacy
 
 This is a clone of **your** voice. Keep the recordings and the trained model private (G7 and your own drive only, never a public repo or shared link): anyone with the model can make "you" say anything. The model will only be used for ARQAgents content.
+
+## Recording page
+
+```
+node recorder/server.mjs
+```
+
+Then open http://localhost:3210 in Chrome, click **Turn on microphone** and allow mic access.
+
+| Key | Action |
+|---|---|
+| `Space` | Start / stop recording (it keeps 0.35 s before and after, so you don't have to rush) |
+| `P` | Play back the current line |
+| `R` | Redo the current line (the previous take is kept as `<ID>.prev.wav`) |
+| `←` / `→` | Previous / next line |
+| `J` | Jump to the first line not yet recorded |
+
+- The page frames itself in red while recording.
+- After each take it checks for clipping, low volume, a take that's too short or too long, and background noise. Clean takes auto-advance; flagged takes stay on the line so you can listen and redo.
+- Record the **Room tone (10 s)** once at the start of each session: sit still and silent.
+- Progress is saved as files, so you can close the page and resume anytime (`J` takes you to where you stopped).
+- The server only listens on this computer (127.0.0.1).
