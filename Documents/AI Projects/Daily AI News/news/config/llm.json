@@ -1,0 +1,10 @@
+{
+  "host": "http://127.0.0.1:11434",
+  "num_ctx": 4096,
+  "keep_alive": "10m",
+  "warmup_timeout_ms": 300000,
+  "call_timeout_ms": 120000,
+  "seed": 7,
+  "temperature": { "extract": 0, "write": 0.3 },
+  "profiles": { "acer": { "model": "qwen2.5:7b" }, "g7": { "model": "qwen2.5:3b" } }
+}

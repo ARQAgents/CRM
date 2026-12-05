@@ -1,0 +1,14 @@
+{
+  "_note": "Matched on normalized (lowercase, no diacritics) title+summary with word boundaries.",
+  "ai_terms": ["ai", "a.i.", "artificial intelligence", "generative", "genai", "chatbot", "chatgpt", "openai", "anthropic", "claude", "gemini", "llm", "machine learning", "automation", "automated", "data center", "data centre", "data centers", "hyperscale", "robot", "copilot", "deepfake", "agentic", "gpu"],
+  "anchors": ["philippine", "philippines", "filipino", "filipinos", "pinoy", "pilipinas", "manila", "metro manila", "cebu", "davao", "ph", "peso", "pesos", "dict", "dti", "bsp", "sec", "npc", "peza", "boi", "cict", "dost", "deped", "ched", "tesda", "doe", "erc", "ngcp", "meralco", "ibpap", "globe", "pldt", "smart", "converge", "dito", "gcash", "maya", "bangko sentral", "pagcor", "senate", "congress"],
+  "categories": {
+    "power": ["erc", "doe", "ngcp", "meralco", "electricity", "power rate", "power supply", "renewable", "green energy", "energy auction", "grid", "power plant"],
+    "land": ["zoning", "land conversion", "foreign ownership", "economic zone", "ecozone", "data center", "hyperscale", "real estate", "industrial park"],
+    "regulators": ["dict", "dti", "bsp", "sec", "npc", "peza", "boi", "cict", "dost", "deped", "ched", "tesda", "data privacy", "regulation", "circular", "bill", "law", "ordinance", "memorandum"],
+    "telco": ["fiber", "fibre", "submarine cable", "5g", "spectrum", "globe", "pldt", "converge", "dito", "starlink", "internet speed", "broadband", "telco", "connectivity", "wifi", "wi-fi"],
+    "jobs": ["bpo", "it-bpm", "ibpap", "freelanc*", "layoff", "layoffs", "hiring", "upskilling", "reskilling", "jobs", "workers", "call center", "employment"],
+    "payments": ["e-wallet", "ewallet", "gcash", "maya", "qr ph", "qrph", "instapay", "pesonet", "e-payment", "digital payment", "fintech", "scam", "fraud"]
+  },
+  "exclude": ["celebrity", "showbiz", "actress", "actor", "pageant", "concert", "murder", "killed", "shooting", "arrested", "rape", "boxing", "nba", "gilas", "horoscope", "lotto", "stocks closed", "psei"]
+}

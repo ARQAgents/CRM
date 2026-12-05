@@ -1,0 +1,15 @@
+{
+  "name": "arq-daily-news-gatherer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "gather": "node bin/news.mjs gather",
+    "write": "node bin/news.mjs write",
+    "run": "node bin/news.mjs run"
+  },
+  "dependencies": {
+    "fast-xml-parser": "^5.12.1"
+  }
+}

@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync, mkdirSync, cpSync, existsSync, rmSync } fr
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execSync } from "node:child_process";
+import { validateEpisode } from "./validate.mjs";
 import { W, H, introScene, storyScene, bridgeScene, outroScene, captionsScene, backdropScene, chromeScene } from "./templates.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -15,7 +16,7 @@ const [epPath, outArg] = args.filter((a) => !a.startsWith("--"));
 if (!epPath) { console.error("usage: node build.mjs episode.json [outDir] [--render] [--skip-tts]"); process.exit(1); }
 
 const ep = JSON.parse(readFileSync(epPath, "utf8"));
-validate(ep);
+validateEpisode(ep);
 const OUT = resolve(outArg ?? join(HERE, "out", ep.date));
 const VOICE_OFFSET = 0.8;   // intro animates a beat before the voice starts
 const TAIL = 1.6;           // hold on the outro after the last word
@@ -147,18 +148,4 @@ function captionGroups(sentences, maxWords = 6) {
   // never overlap: a group ends where the next begins
   for (let i = 0; i + 1 < out.length; i++) out[i].end = Math.min(out[i].end, out[i + 1].start);
   return out;
-}
-
-function validate(e) {
-  const need = (cond, msg) => { if (!cond) throw new Error(`episode.json: ${msg}`); };
-  need(/^\d{4}-\d{2}-\d{2}$/.test(e.date), "date must be YYYY-MM-DD");
-  need(e.intro && e.outro, "intro and outro are required");
-  need(Array.isArray(e.stories) && e.stories.length >= 1, "at least one story");
-  for (const [i, s] of e.stories.entries()) {
-    need(["global", "ph"].includes(s.region), `story ${i + 1}: region must be global or ph`);
-    for (const k of ["tag", "headline", "script", "why"]) need(s[k], `story ${i + 1}: missing ${k}`);
-    need(s.headline.length <= 110, `story ${i + 1}: headline over 110 chars`);
-    need(s.why.length <= 120, `story ${i + 1}: why over 120 chars`);
-    need(s.tag.length <= 34, `story ${i + 1}: tag over 34 chars`);
-  }
 }

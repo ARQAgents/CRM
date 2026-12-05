@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<rss version="2.0"><channel><title>press1.xml</title>
+    <item><title>Acme AI's Agent Builder arrives at $20 a month - Tech Daily</title><link>https://fixtures.test/articles/g1-press</link><pubDate>Sat, 05 Dec 2026 12:00:00 GMT</pubDate><description><![CDATA[<p>Acme AI Agent Builder pricing starts at $20 per month.</p>]]></description></item>
+    <item><title>Nvidia unveils $5 billion fund for Southeast Asia data centers</title><link>https://fixtures.test/articles/g2-press</link><pubDate>Sat, 05 Dec 2026 08:00:00 GMT</pubDate><description><![CDATA[<p>Nvidia on Friday announced a $5 billion fund to build data centers in Southeast Asia.</p>]]></description></item>
+    <item><title>Zeta Labs cuts API prices by 40 percent for startups</title><link>https://fixtures.test/articles/g6-press</link><pubDate>Fri, 04 Dec 2026 20:00:00 GMT</pubDate><description><![CDATA[<p>Zeta Labs cut the price of its API by 40 percent for startups on Thursday.</p>]]></description></item>
+    <item><title>Beta Corp ships cheaper image model</title><link>https://fixtures.test/articles/g7-press</link><pubDate>Thu, 03 Dec 2026 10:00:00 GMT</pubDate><description><![CDATA[<p>Beta Corp shipped a cheaper image model on Wednesday aimed at marketing teams.</p>]]></description></item>
+    <item><title>Ancient model news from last week</title><link>https://fixtures.test/articles/g3-ancient</link><pubDate>Sat, 28 Nov 2026 09:00:00 GMT</pubDate><description><![CDATA[<p>Old AI model news.</p>]]></description></item>
+    <item><title>Undated Acme AI rumor item</title><link>https://fixtures.test/articles/g4-undated</link><description><![CDATA[<p>Undated AI model item.</p>]]></description></item>
+</channel></rss>

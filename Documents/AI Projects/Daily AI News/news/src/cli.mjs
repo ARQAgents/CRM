@@ -1,0 +1,80 @@
+import { parseArgs } from "node:util";
+import { join, resolve } from "node:path";
+import { ExitError, EXIT } from "./exit-codes.mjs";
+import { loadConfig, ROOT } from "./config.mjs";
+import { createLog } from "./log.mjs";
+import { gather } from "./gather.mjs";
+import { writeStage } from "./write.mjs";
+import { createClient } from "./llm/ollama.mjs";
+import { fixtureFetch } from "./fixture-fetch.mjs";
+import { markDate } from "./ledger.mjs";
+
+const USAGE = `usage: news <gather|write|run|ledger> [flags]
+  gather | write | run        run one stage or both
+  ledger mark <date> <published|rejected>
+flags: --date YYYY-MM-DD  --lang taglish|en  --n 4  --dry-run  --force  --now <iso>
+       --from-fixtures  --profile acer|g7  --factcheck (P2, not implemented)
+exit:  0 ok, 1 bug/refused, 2 <3 stories, 3 feeds below minimum, 4 LLM unavailable`;
+
+const OPTIONS = {
+  date: { type: "string" }, lang: { type: "string", default: "taglish" }, n: { type: "string", default: "4" },
+  "dry-run": { type: "boolean", default: false }, force: { type: "boolean", default: false }, now: { type: "string" },
+  "from-fixtures": { type: "boolean", default: false }, "fixtures-dir": { type: "string" }, profile: { type: "string", default: "acer" },
+  "out-dir": { type: "string" }, "data-dir": { type: "string" }, factcheck: { type: "boolean", default: false },
+};
+
+// Returns the process exit code. Never calls process.exit, so tests can run it in-process.
+export async function main(argv, { env = process.env, fetchImpl = fetch, quiet = false } = {}) {
+  const log = createLog({ quiet });
+  try {
+    const { values: v, positionals } = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true });
+    const [cmd, ...rest] = positionals;
+    const dataDir = resolve(v["data-dir"] ?? join(ROOT, "data"));
+    const ledger = join(dataDir, "ledger.jsonl");
+
+    if (cmd === "ledger") {
+      const [sub, date, state] = rest;
+      if (sub !== "mark" || !/^\d{4}-\d{2}-\d{2}$/.test(date ?? "") || !state) throw new ExitError(EXIT.BUG, USAGE);
+      const n = markDate(ledger, date, state, log);
+      log.info(`ledger: ${n} row(s) for ${date} marked ${state}`);
+      return EXIT.OK;
+    }
+    if (!["gather", "write", "run"].includes(cmd)) throw new ExitError(EXIT.BUG, USAGE);
+
+    const now = v.now ? Date.parse(v.now) : Date.now();
+    if (Number.isNaN(now)) throw new ExitError(EXIT.BUG, `bad --now "${v.now}"`);
+    const date = v.date ?? new Date(now + 8 * 3600e3).toISOString().slice(0, 10); // Manila calendar date
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new ExitError(EXIT.BUG, `bad --date "${date}"`);
+    const n = Number(v.n);
+    if (!Number.isInteger(n) || n < 3 || n > 5) throw new ExitError(EXIT.BUG, "--n must be 3, 4 or 5");
+    if (!["taglish", "en"].includes(v.lang)) throw new ExitError(EXIT.BUG, `--lang must be taglish or en`);
+    if (v.factcheck) log.warn("--factcheck is a P2 stub: not implemented, ignoring");
+
+    const fixturesDir = v["from-fixtures"] ? resolve(v["fixtures-dir"] ?? join(ROOT, "test", "fixtures")) : null;
+    const cfg = loadConfig({ env, profile: v.profile, fixturesDir });
+    const args = { date, now, lang: v.lang, n, dryRun: v["dry-run"], force: v.force };
+    const outBase = resolve(v["out-dir"] ?? join(ROOT, "out"));
+    const paths = { outDir: join(outBase, date + (args.dryRun ? "-dry" : "")), ledger };
+    const feedFetch = fixturesDir ? fixtureFetch(fixturesDir) : fetchImpl;
+
+    let llm = null;
+    if (cmd !== "gather") {
+      llm = createClient(cfg.llm);
+      await llm.preflight(); // exit 4 before any work
+      log.info(`LLM ready: ${cfg.llm.model} @ ${cfg.llm.host}`);
+    }
+    if (cmd !== "write") {
+      const r = await gather({ cfg, args, fetchImpl: feedFetch, log, paths, fixturesDir });
+      log.info(`gather: ${r.gather.shortlist.length} shortlist + ${r.gather.reserves.length} reserves -> ${paths.outDir}`);
+    }
+    if (cmd !== "gather") {
+      const r = await writeStage({ cfg, args, log, paths, llm });
+      log.info(`episode: ${r.episode.stories.length} stories, ${r.meta.words.total} words -> ${paths.outDir}`);
+    }
+    return EXIT.OK;
+  } catch (e) {
+    if (e instanceof ExitError) { process.stderr.write(`${e.message}\n`); return e.code; }
+    process.stderr.write(`${e.stack ?? e}\n`);
+    return EXIT.BUG;
+  }
+}
