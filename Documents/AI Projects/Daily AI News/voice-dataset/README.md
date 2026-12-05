@@ -24,11 +24,11 @@ Each line is `ID<tab>text`. Lines starting with `#` are section notes; don't rea
 - **Same energy all the way.** If you get tired or hoarse, stop. A tired voice in the data becomes a tired model.
 - **Half a second of silence** before and after each line. No breaths or "uhm" in the middle if you can help it.
 - **Drink water** (room temperature) between blocks of 25 lines. Avoid milk and coffee right before.
-- **Use the recording page** (below): it shows one line at a time, records lossless WAV with the browser's noise suppression and auto-gain turned off, and saves each take as `recordings/session-0N/<ID>.wav`.
+- **Use the recording page** (below): it shows one line at a time, records lossless WAV with the browser's noise suppression and auto-gain turned off, and saves each take as `Documents/ARQ Voice Recordings/session-0N/<ID>.wav` in your user folder (outside the code, so it survives any cleanup; set `REC_DIR` to change it).
 
 ## After each session
 
-Put the WAVs in `recordings/session-01/` etc. I'll check every file for clipping, noise, wrong lines and length before training, and tell you which ones to redo.
+The recording page saves them in `Documents/ARQ Voice Recordings/` automatically. I'll check every file for clipping, noise, wrong lines and length before training, and tell you which ones to redo.
 
 ## Privacy
 

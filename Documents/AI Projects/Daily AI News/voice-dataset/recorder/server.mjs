@@ -7,10 +7,12 @@ import { createServer } from "node:http";
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync, renameSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { homedir } from "node:os";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..");
-const REC = join(ROOT, "recordings");
+// Recordings live OUTSIDE the repo/worktree so cleaning up code never deletes your voice data.
+const REC = process.env.REC_DIR || join(homedir(), "Documents", "ARQ Voice Recordings");
 const PORT = Number(process.env.PORT || 3210);
 const MAX_BYTES = 30 * 1024 * 1024; // ~5 min of 48 kHz mono 16-bit
 const ID_RE = /^(S([1-9])-\d{3}|ROOMTONE-S([1-9]))$/;
