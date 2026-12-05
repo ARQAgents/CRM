@@ -1,0 +1,73 @@
+{
+  "sample": true,
+  "lang": "taglish",
+  "date": "2026-11-30",
+  "intro": "Magandang umaga! Ito ang ARQ Agents Daily AI News para sa Lunes, November 30. Narito ang mga balitang gumalaw kagabi, sa buong mundo at dito sa atin.",
+  "bridge": "Ngayon, ang mga balita dito sa Pilipinas.",
+  "stories": [
+    {
+      "region": "global",
+      "tag": "OpenAI halves reasoning costs",
+      "headline": "OpenAI's new reasoning model cuts the cost of complex tasks in half",
+      "script": "Unahin natin ang global news. Naglabas ang OpenAI ng bagong reasoning model na kalahati daw ang gastos para sa mga complex na task. Mas mabilis daw ito sa coding at math, pero wala pang independent na benchmark, kaya hintayin muna natin ang resulta.",
+      "figure": { "value": "50%", "label": "lower cost on complex tasks" },
+      "why": "Mas mura na ang AI assistant para sa maliliit na negosyo.",
+      "sources": ["OpenAI", "The Verge"]
+    },
+    {
+      "region": "global",
+      "tag": "$40B for Asian data centers",
+      "headline": "Nvidia and Gulf investors plan $40 billion in Asian AI data centers",
+      "script": "Sunod, nag-announce ang Nvidia at ilang investor mula sa Middle East ng $40 billion na plano para magtayo ng AI data centers sa buong Asia. Sa 2028 daw bubuksan ang mga unang site. Ibig sabihin, mas maraming bansa ang mag-aagawan sa lupa, kuryente, at mga engineer.",
+      "figure": { "value": "$40B", "label": "planned AI data centers in Asia" },
+      "why": "Kasama ang Pilipinas sa mga bansang puwedeng pagtayuan nito.",
+      "sources": ["Reuters", "Bloomberg"]
+    },
+    {
+      "region": "global",
+      "tag": "EU AI Act enforcement guide",
+      "headline": "EU publishes its first enforcement guide for the AI Act",
+      "script": "Sa Europe naman, inilabas na ang unang enforcement guide ng EU AI Act. Ang mga kumpanyang nagbebenta ng AI tools sa Europe ay kailangang mag-label ng AI-generated content at mag-record kung paano tinrain ang kanilang model. Kung may European client ang startup mo, pakinggan mo ito.",
+      "figure": null,
+      "why": "Apektado ang mga Pinoy na kumpanyang may kliyente sa Europe.",
+      "sources": ["European Commission"]
+    },
+    {
+      "region": "global",
+      "tag": "Small model rivals giants",
+      "headline": "A small open model matches far larger systems on medical questions",
+      "script": "At sa research, ipinakita ng isang team sa Stanford na kaya ng isang maliit na open model na makipagsabayan sa malalaking system pagdating sa medical questions. Mahalaga ito kasi kaya na itong patakbuhin sa laptop o sa sariling server.",
+      "figure": { "value": "8B", "label": "parameters, runs on a laptop" },
+      "why": "Puwede nang gumamit ng private AI ang mga clinic sa sarili nilang computer.",
+      "sources": ["Stanford HAI", "arXiv"]
+    },
+    {
+      "region": "ph",
+      "tag": "₱1.2B AI training for BPO workers",
+      "headline": "DICT sets ₱1.2 billion for AI training of 50,000 BPO workers",
+      "script": "Ayon sa DICT, gagastos ang gobyerno ng ₱1.2 billion sa susunod na taon para sa AI training ng 50,000 BPO workers. Target nito ang mga call center agent na pinaka-apektado ng chatbot at automation.",
+      "figure": { "value": "50,000", "label": "BPO workers to be trained" },
+      "why": "Ang BPO ang trabahong pinaka-tatamaan ng AI sa Pilipinas.",
+      "sources": ["DICT", "Philippine News Agency"]
+    },
+    {
+      "region": "ph",
+      "tag": "New PEZA zones in Cebu and Iloilo",
+      "headline": "PEZA approves three new economic zones in Cebu and Iloilo",
+      "script": "Samantala, inaprubahan ng PEZA ang tatlong bagong economic zone sa Cebu at Iloilo. Hindi ito AI project sa papel, pero may tax break para sa data centers at maayos na supply ng kuryente. Ito mismo ang hinahanap ng mga hyperscaler kapag pumipili ng bansa.",
+      "figure": { "value": "3", "label": "new economic zones" },
+      "why": "Tax break at stable na kuryente ang unang hinahanap ng data centers.",
+      "sources": ["PEZA", "BusinessWorld"]
+    },
+    {
+      "region": "ph",
+      "tag": "Luzon grid warning",
+      "headline": "DOE warns of possible yellow alerts on the Luzon grid next summer",
+      "script": "Panghuli, nagbabala ang DOE na posibleng magkaroon ng yellow alert sa Luzon grid sa susunod na summer dahil sa pagtaas ng demand. Malakas kumonsumo ng kuryente ang data centers, kaya ang supply ng kuryente ang magdedesisyon kung gaano kabilis lalago ang AI industry dito.",
+      "figure": null,
+      "why": "Kuryente ang magdidikta kung ilang data center ang kaya natin.",
+      "sources": ["Department of Energy", "Inquirer"]
+    }
+  ],
+  "outro": "Yan muna for today. Kung nakatulong ito, i-follow ang ARQ Agents page at i-share sa kaibigan mong may negosyo. Balik kami bukas, 7 AM, para sa susunod na AI news. Salamat, at productive na araw sa inyo!"
+}

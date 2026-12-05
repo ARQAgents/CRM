@@ -47,7 +47,7 @@ if (flags.has("--skip-tts") && existsSync(join(OUT, "assets", "voice.captions.js
 } else {
   const { synthesize } = await import("../tts/tts.mjs");
   const t0 = Date.now();
-  meta = await synthesize(script, voiceWav, { onProgress: (d, n) => process.stdout.write(`\r  voice ${d}/${n}`) });
+  meta = await synthesize(script, voiceWav, { lang: ep.lang || "en", onProgress: (d, n) => process.stdout.write(`\r  voice ${d}/${n}`) });
   console.log(`\n  voice: ${meta.duration}s (${((Date.now() - t0) / 1000).toFixed(0)}s to render)`);
 }
 const caps = meta.captions.map((c) => ({ ...c, start: c.start + VOICE_OFFSET, end: c.end + VOICE_OFFSET }));

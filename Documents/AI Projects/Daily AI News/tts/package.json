@@ -11,6 +11,7 @@
   "license": "ISC",
   "type": "module",
   "dependencies": {
+    "an-array-of-english-words": "^2.0.0",
     "kokoro-js": "^1.2.1"
   }
 }

@@ -11,6 +11,7 @@ const args = process.argv.slice(2);
 const flag = (name, def) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args.splice(i, 2)[1] : def; };
 const voice = flag("voice", DEFAULTS.voice);
 const speed = parseFloat(flag("speed", DEFAULTS.speed));
+const lang = flag("lang", DEFAULTS.lang); // en | taglish
 const progress = (d, n) => process.stdout.write(`\r  ${d}/${n} sentences`);
 
 const SAMPLE = `Good morning, this is Ark Agents Daily AI News for Monday. [pause]
@@ -25,16 +26,16 @@ if (args[0] === "--samples") {
   mkdirSync(dir, { recursive: true });
   for (const v of CANDIDATES) {
     const t0 = Date.now();
-    const m = await synthesize(SAMPLE, join(dir, `${v}.mp3`), { voice: v, speed });
+    const m = await synthesize(SAMPLE, join(dir, `${v}.mp3`), { voice: v, speed, lang });
     console.log(`${v.padEnd(11)} ${m.duration}s  ${m.wpm} wpm  (${((Date.now() - t0) / 1000).toFixed(1)}s to render)`);
   }
 } else if (args[0] === "--say") {
-  console.log("spoken as:", normalize(args[1]));
-  const m = await synthesize(args[1], args[2] ?? "say.wav", { voice, speed });
+  console.log("spoken as:", normalize(args[1], lang));
+  const m = await synthesize(args[1], args[2] ?? "say.wav", { voice, speed, lang });
   console.log(`${m.duration}s -> ${args[2] ?? "say.wav"}`);
 } else if (args.length >= 2) {
   const t0 = Date.now();
-  const m = await synthesize(readFileSync(args[0], "utf8"), args[1], { voice, speed, onProgress: progress });
+  const m = await synthesize(readFileSync(args[0], "utf8"), args[1], { voice, speed, lang, onProgress: progress });
   console.log(`\n${args[1]}: ${m.duration}s, ${m.words} words, ${m.wpm} wpm, rendered in ${((Date.now() - t0) / 1000).toFixed(0)}s`);
 } else {
   console.log(readFileSync(new URL(import.meta.url), "utf8").split("\n").slice(1, 5).join("\n"));

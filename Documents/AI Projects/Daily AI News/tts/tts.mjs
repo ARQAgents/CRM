@@ -6,12 +6,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { env } from "@huggingface/transformers";
 import { KokoroTTS } from "kokoro-js";
+import { taglishToPhonemes } from "./taglish.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 if (process.env.KOKORO_CACHE) env.cacheDir = process.env.KOKORO_CACHE; // put the model on D: on the G7
 
 const MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX";
-export const DEFAULTS = { voice: "af_heart", speed: 1.0, dtype: "fp32", sentencePause: 0.28, paragraphPause: 0.7 };
+export const DEFAULTS = { voice: "af_heart", speed: 1.0, lang: "en", dtype: "fp32", sentencePause: 0.28, paragraphPause: 0.7 };
 
 const ABBREV = new Set(["Mr.", "Mrs.", "Ms.", "Dr.", "Jr.", "Sr.", "St.", "vs.", "Inc.", "Corp.", "Co.", "U.S.", "U.K.", "No.", "e.g.", "i.e."]);
 
@@ -29,7 +30,9 @@ function loadLexicon() {
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // Written text -> what the voice should say.
-export function normalize(text) {
+// lang "taglish" skips English respellings of PH place names (the Tagalog reader handles those).
+const TAGLISH_SKIP = new Set(["Cebu", "Iloilo"]);
+export function normalize(text, lang = "en") {
   let t = text
     .replace(/https?:\/\/\S+/g, "")
     .replace(/(\d),(?=\d{3}\b)/g, "$1")                      // 1,200 -> 1200
@@ -44,6 +47,7 @@ export function normalize(text) {
     .replace(/\s+/g, " ")
     .trim();
   for (const [from, to] of loadLexicon()) {
+    if (lang === "taglish" && TAGLISH_SKIP.has(from)) continue;
     t = t.replace(new RegExp(`(?<![\\w.])${esc(from)}(?![\\w])`, "g"), to);
   }
   return t.replace(/(?<!\.)\.\.(?!\.)/g, ".");
@@ -96,7 +100,10 @@ export async function synthesize(script, outPath, options = {}) {
   const captions = [];
   let rate = 24000, t = 0;
   for (const [i, seg] of segs.entries()) {
-    const audio = await tts.generate(normalize(seg.text), { voice: opts.voice, speed: opts.speed });
+    const spoken = normalize(seg.text, opts.lang);
+    const audio = opts.lang === "taglish"
+      ? await tts.generate_from_ids(tts.tokenizer(await taglishToPhonemes(spoken), { truncation: true }).input_ids, { voice: opts.voice, speed: opts.speed })
+      : await tts.generate(spoken, { voice: opts.voice, speed: opts.speed });
     rate = audio.sampling_rate;
     const samples = trimSilence(audio.audio, rate);
     captions.push({ i, p: seg.p, start: +t.toFixed(3), end: +(t + samples.length / rate).toFixed(3), text: seg.text });
