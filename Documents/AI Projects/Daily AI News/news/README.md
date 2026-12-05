@@ -27,6 +27,7 @@ node bin/news.mjs ledger mark 2026-12-06 published|rejected
 | `--n 3\|4\|5` | Stories per episode (default 4 = 2 global + 2 PH) |
 | `--dry-run` | Never writes the ledger; output goes to `out/DATE-dry/` |
 | `--force` | Re-run a date that already has an episode (replaces its drafted ledger rows) |
+| `--force-published` | Also allow `--force` over a date whose rows are `published` (otherwise refused) |
 | `--now <iso>` | Pretend it is this time (testing) |
 | `--from-fixtures` | Offline: `test/fixtures` feeds and articles |
 | `--profile acer\|g7` | Model profile (`NEWS_MODEL` / `OLLAMA_HOST` env override) |
@@ -52,14 +53,25 @@ Daily routine: `run` at ~05:00 PHT, review `episode.json` + `episode.meta.json`,
 
 Verification is code, not an LLM. It proves that every number (with currency and percent), date and name in the script
 exists in the source text and that every claim is a verbatim quote. It cannot catch swapped relations ("A acquires B"
-vs "B acquires A"), negations, wrong attribution between two real names, spelled-out numbers above ten, or a
-capitalized word at the very start of a sentence. A human reads every episode before it is posted; the optional Haiku
+vs "B acquires A"), negations, wrong attribution between two real names, spelled-out numbers up to ten, or
+lowercase brand names. A human reads every episode before it is posted; the optional Haiku
 `--factcheck` (P2, not built) is the second line.
 
 ## Tests
 
-`npm test` runs 43 offline tests: unit tests plus end-to-end runs through the real CLI against fixture feeds and a fake
-Ollama server (no network, no GPU).
+`npm test` runs 78 offline tests: unit tests, security regressions (`test/security.test.mjs`), and end-to-end runs
+through the real CLI against fixture feeds and a fake Ollama server (no network, no GPU).
+
+## Security model
+
+- `src/net.mjs`: every fetch is http/https on ports 80/443, DNS-resolved and rejected if loopback/private/link-local/CGNAT/ULA,
+  connected to the pinned IP, redirects handled manually (max 3, revalidated), final host must match the source's
+  `domains` in `sources.json`, and only HTML/XML content types are accepted.
+- `src/html.mjs`: only visible text is used (hidden, aria-hidden, template, comments dropped); JSON-LD is never used as text.
+- `src/text.mjs`, `src/verify.mjs`, `src/bans.mjs`: linear-time parsing with input caps, NFKC and invisible/bidi stripping,
+  mixed-script rejection, output bans (links, handles, emails, hashtags, emoji, scam vocabulary), strict number/date/name/
+  claim-verb checks. Source `tz` in `sources.json` is used for feed dates without a timezone.
+- Stories from a single tier 1/2 outlet are flagged `single_source: true` in `episode.meta.json`.
 
 ## Feeds
 

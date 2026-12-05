@@ -1,21 +1,31 @@
-import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { extractMessages, writeMessages } from "./llm/prompts.mjs";
 import { EXTRACT_SCHEMA, WRITE_SCHEMA, normalizeExtract } from "./llm/schemas.mjs";
 import { LlmError } from "./llm/ollama.mjs";
 import { buildContext, verifyStory, feedback, checkQuote, figureFromQuote } from "./verify.mjs";
+import { sanitize, norm } from "./text.mjs";
+import { banViolations } from "./bans.mjs";
 import { pickEpisode } from "./select.mjs";
 import { assemble } from "./assemble.mjs";
-import { readLedger, appendRows, dropDrafted, hasEpisodeRows } from "./ledger.mjs";
+import { readLedger, commitEpisode, dropDrafted, hasEpisodeRows, hasPublishedRows } from "./ledger.mjs";
 import { ExitError, EXIT } from "./exit-codes.mjs";
 import { writeJson } from "./gather.mjs";
 
-const clean = (s) => (typeof s === "string" ? s.replace(/\s+/g, " ").trim() : s);
 const FIXED_NON_STORY_WORDS = 60;
+
+// Refuse BEFORE anything is written: a finished episode for this date needs --force (and --force-published if it was published).
+export function guardRerun({ args, paths, log }) {
+  if (args.dryRun) return;
+  const rows = readLedger(paths.ledger, log);
+  const exists = hasEpisodeRows(rows, args.date) || existsSync(join(paths.outDir, "episode.json"));
+  if (exists && !args.force) throw new ExitError(EXIT.BUG, `an episode for ${args.date} already exists; use --force to replace it`);
+  if (args.force && hasPublishedRows(rows, args.date) && !args.forcePublished) throw new ExitError(EXIT.BUG, `${args.date} has published stories; replacing it needs --force-published as well`);
+}
 
 // One story: extract -> verify claims -> write -> verify script (1 regenerate). Returns {ok, story} or {ok:false, reason}.
 async function processStory(c, { llm, cfg, args, log, bandTarget }) {
-  const title = c.primary.title, outlet = c.primary.outlet, window = c.window_text;
+  const title = sanitize(c.primary.title), outlet = sanitize(c.primary.outlet), window = c.window_text;
   const t = cfg.llm.temperature;
   let ex;
   try {
@@ -26,12 +36,13 @@ async function processStory(c, { llm, cfg, args, log, bandTarget }) {
   const rejected = [], kept = [], keptIdx = new Map();
   ex.claims.forEach((cl, i) => {
     const why = checkQuote(cl.quote, { window, title });
-    if (why || kept.some((k) => k.quote === cl.quote)) rejected.push({ quote: cl.quote.slice(0, 80), reason: why ?? "duplicate" });
-    else { keptIdx.set(i + 1, kept.length); kept.push(cl); }
+    const quote = sanitize(cl.quote);
+    if (why || kept.some((k) => k.quote === quote)) rejected.push({ quote: quote.slice(0, 80), reason: why ?? "duplicate" });
+    else { keptIdx.set(i + 1, kept.length); kept.push({ quote, kind: cl.kind }); }
   });
   if (kept.length < 2) return { ok: false, reason: "few_verified_claims", detail: { rejected } };
 
-  const ctx = buildContext({ window, title, outlet }, cfg.stoplist);
+  const ctx = buildContext({ window, title, outlet, quotes: kept.map((k) => k.quote) }, cfg.stoplist);
   const lo = Math.round(bandTarget * 0.88), hi = Math.round(bandTarget * 1.12);
   const failures = [];
   let notes = [];
@@ -41,7 +52,7 @@ async function processStory(c, { llm, cfg, args, log, bandTarget }) {
       const m = writeMessages({ outlet, region: c.region, lang: args.lang, band: { lo, hi, target: bandTarget }, quotes: kept.map((k) => k.quote), notes });
       out = await llm.chatJson({ ...m, schema: WRITE_SCHEMA, temperature: t.write });
     } catch (e) { if (e instanceof LlmError) return { ok: false, reason: `llm_${e.kind}` }; throw e; }
-    const s = { tag: clean(out?.tag), headline: clean(out?.headline), script: clean(out?.script), why: clean(out?.why) };
+    const s = { tag: sanitize(out?.tag), headline: sanitize(out?.headline), script: sanitize(out?.script), why: sanitize(out?.why) };
     const { hard, soft } = verifyStory(s, ctx, { target: bandTarget });
     if (!hard.length && (!soft.length || attempt === 2)) {
       if (soft.length) log.warn(`story ${c.id}: accepted outside word band (${soft[0].token})`);
@@ -56,16 +67,12 @@ async function processStory(c, { llm, cfg, args, log, bandTarget }) {
   return { ok: false, reason: "verify_failed", detail: { failures } };
 }
 
-const atomic = (path, data) => { const tmp = `${path}.tmp`; writeFileSync(tmp, data); renameSync(tmp, path); };
+const stage = (path, data) => { const tmp = `${path}.tmp`; writeFileSync(tmp, data); return () => renameSync(tmp, path); };
 
 export async function writeStage({ cfg, args, log, paths, llm }) {
   const t0 = Date.now();
   const g = JSON.parse(readFileSync(join(paths.outDir, "gather.json"), "utf8"));
   const date = g.date;
-  const ledgerRows = readLedger(paths.ledger, log);
-  if (!args.dryRun && !args.force && (hasEpisodeRows(ledgerRows, date) || existsSync(join(paths.outDir, "episode.json")))) {
-    throw new ExitError(EXIT.BUG, `an episode for ${date} already exists; use --force to replace it`);
-  }
 
   const pool = [...g.shortlist, ...g.reserves];
   const byId = new Map(pool.map((c) => [c.id, c]));
@@ -97,27 +104,39 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
   };
 
   if (stories.length < 3) {
+    if (args.force && !args.dryRun) {
+      // a failed re-run must not leave the previous attempt's episode looking current
+      for (const f of ["episode.json", "caption.txt", "episode.meta.json"]) rmSync(join(paths.outDir, f), { force: true });
+      dropDrafted(paths.ledger, date);
+    }
     mergeRunLog({ result: "too_few_stories" });
     throw new ExitError(EXIT.TOO_FEW_STORIES, `only ${stories.length} verified stories (need 3); no episode written`);
   }
 
   const { episode, caption, words, warnings } = assemble({ date, lang: args.lang, stories, templates: cfg.templates });
+  const capBans = banViolations(caption.split("\n").filter((l) => l.startsWith("•")).join("\n"));
+  if (capBans.length) throw new Error(`caption failed output bans: ${capBans[0].token}`);
   const meta = {
     run_id: g.run_id, date, lang: args.lang, model: llm.model, ph_gap: sel.ph_gap, words, warnings,
     stories: stories.map((s) => {
       const c = byId.get(s.id);
-      return { id: s.id, region: s.region, outlet: c.primary.outlet, url: c.primary.url, source_urls: c.members.map((m) => m.url), claims: s.claims, regenerated: s.regenerated, text_status: c.text_status, ledger_id: s.id };
+      const visible = norm(c.window_text);
+      return {
+        id: s.id, region: s.region, outlet: c.primary.outlet, url: c.primary.url, source_urls: c.members.map((m) => m.url),
+        single_source: c.single_source === true, text_via: c.primary.via,
+        claims: s.claims.map((q) => ({ quote: q, visible: visible.includes(norm(q)) })),
+        regenerated: s.regenerated, text_status: c.text_status, ledger_id: s.id,
+      };
     }),
   };
-  atomic(join(paths.outDir, "caption.txt"), caption);
-  atomic(join(paths.outDir, "episode.meta.json"), JSON.stringify(meta, null, 2));
-  atomic(join(paths.outDir, "episode.json"), JSON.stringify(episode, null, 2));
+  // everything staged first; episode.json is renamed LAST among the outputs, the ledger after it
+  const commit = [stage(join(paths.outDir, "caption.txt"), caption), stage(join(paths.outDir, "episode.meta.json"), JSON.stringify(meta, null, 2)), stage(join(paths.outDir, "episode.json"), JSON.stringify(episode, null, 2))];
+  commit.forEach((fn) => fn());
   mergeRunLog({ result: "ok", warnings });
 
-  // ledger LAST, only after the episode is on disk; dry runs never touch it
   if (!args.dryRun) {
-    if (args.force) dropDrafted(paths.ledger, date, log);
-    appendRows(paths.ledger, stories.map((s) => ({ id: s.id, date, state: "drafted", region: s.region, ...byId.get(s.id).ledger, run_id: g.run_id })));
+    const rows = stories.map((s) => ({ id: s.id, date, state: "drafted", region: s.region, ...byId.get(s.id).ledger, run_id: g.run_id }));
+    commitEpisode(paths.ledger, date, rows, { force: args.force, forcePublished: args.forcePublished });
   }
   return { episode, caption, meta, writeLog };
 }

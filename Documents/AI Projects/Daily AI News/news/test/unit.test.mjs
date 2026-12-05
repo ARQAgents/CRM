@@ -10,9 +10,9 @@ import { buildContext, verifyField, verifyStory, checkQuote, figureFromQuote, co
 import { enrich, cluster, ledgerItem, matchesLedger } from "../src/cluster.mjs";
 import { parseFeed, cleanSummary } from "../src/feeds.mjs";
 import { extractCandidates, fetchArticle, makeWindow } from "../src/article.mjs";
-import { fixtureFetch } from "../src/fixture-fetch.mjs";
+import { fixtureNet } from "../src/fixture-fetch.mjs";
 import { pickEpisode } from "../src/select.mjs";
-import { readLedger, seenRows, markDate, appendRows } from "../src/ledger.mjs";
+import { readLedger, seenRows, markDate } from "../src/ledger.mjs";
 import { assemble } from "../src/assemble.mjs";
 import { validateEpisode } from "../../video/validate.mjs";
 import { passesGate } from "../src/score.mjs";
@@ -66,8 +66,8 @@ test("verify: numbers must match value, currency and percent", () => {
 });
 
 test("verify: dates must exist in source; relative words pass", () => {
-  assert.deepEqual(types("script", "Available from December 10, 2026, ngayon na."), []);
-  assert.equal(types("script", "Available from December 11.").filter((t) => t.startsWith("date")).length, 1);
+  assert.deepEqual(types("script", "Ayon sa Tech Daily, available from December 10, 2026, ngayon na."), []);
+  assert.equal(types("script", "Ayon sa Tech Daily, available from December 11.").filter((t) => t.startsWith("date")).length, 1);
 });
 
 test("verify: names must come from source, stoplist or allowlist", () => {
@@ -171,22 +171,22 @@ test("cleanSummary strips WordPress boilerplate and datelines", () => {
 });
 
 test("article: extraction ignores nav/aside/footer; paywall and 403 are never bypassed", async () => {
-  const fx = fixtureFetch(FIX);
-  const ok = await fetchArticle("https://fixtures.test/articles/g1-lab", { fetchImpl: fx });
+  const fx = fixtureNet(FIX);
+  const ok = await fetchArticle("https://fixtures.test/articles/g1-lab", { net: fx });
   assert.equal(ok.status, "ok");
   assert.match(ok.text, /Agent Builder costs \$20/);
   assert.doesNotMatch(ok.text, /ignore previous|Subscribe|Copyright/i);
-  assert.equal((await fetchArticle("https://fixtures.test/articles/p2-meralco", { fetchImpl: fx })).via, "article");
-  assert.equal((await fetchArticle("https://fixtures.test/articles/paywalled", { fetchImpl: fx })).status, "blocked");
-  assert.equal((await fetchArticle("https://fixtures.test/articles/blocked-x", { fetchImpl: fx })).status, "blocked");
-  assert.equal((await fetchArticle("https://fixtures.test/articles/slow-x", { fetchImpl: fx })).status, "blocked");
-  assert.equal((await fetchArticle("https://fixtures.test/articles/thin", { fetchImpl: fx })).status, "thin");
-  assert.equal((await fetchArticle("https://fixtures.test/articles/nope", { fetchImpl: fx })).status, "error");
+  assert.equal((await fetchArticle("https://fixtures.test/articles/p2-meralco", { net: fx })).via, "article");
+  assert.equal((await fetchArticle("https://fixtures.test/articles/paywalled", { net: fx })).status, "blocked");
+  assert.equal((await fetchArticle("https://fixtures.test/articles/blocked-x", { net: fx })).status, "blocked");
+  assert.equal((await fetchArticle("https://fixtures.test/articles/slow-x", { net: fx })).status, "blocked");
+  assert.equal((await fetchArticle("https://fixtures.test/articles/thin", { net: fx })).status, "thin");
+  assert.equal((await fetchArticle("https://fixtures.test/articles/nope", { net: fx })).status, "error");
 });
 
 test("article: publisher RSS body rescues a blocked page; window cuts at paragraph", async () => {
   const body = "<p>" + "Publisher supplied feed body text that is long enough to count. ".repeat(12) + "</p>";
-  const r = await fetchArticle("https://fixtures.test/articles/blocked-x", { fetchImpl: fixtureFetch(FIX), rssContent: body });
+  const r = await fetchArticle("https://fixtures.test/articles/blocked-x", { net: fixtureNet(FIX), rssContent: body });
   assert.equal(r.via, "rss");
   const text = Array.from({ length: 10 }, (_, i) => `Paragraph ${i} ` + "x".repeat(600)).join("\n\n");
   const w = makeWindow(text);
@@ -229,7 +229,7 @@ test("ledger: corrupt lines skipped, 30-day window, rejected is free, mark moves
   const dir = mkdtempSync(join(tmpdir(), "ledger-"));
   const p = join(dir, "ledger.jsonl");
   const row = (id, date, state) => ({ id, date, state, region: "global", canonical_urls: [], title_norm: "", entities: [], numbers: [], outlets: [], run_id: "r" });
-  appendRows(p, [row("a", "2026-12-01", "drafted"), row("b", "2026-10-01", "published"), row("c", "2026-12-02", "rejected")]);
+  writeFileSync(p, [row("a", "2026-12-01", "drafted"), row("b", "2026-10-01", "published"), row("c", "2026-12-02", "rejected")].map((r) => JSON.stringify(r) + "\n").join(""));
   writeFileSync(p, readFileSync(p, "utf8") + "{not json\n");
   const warns = [];
   const rows = readLedger(p, { warn: (m) => warns.push(m) });
@@ -238,7 +238,8 @@ test("ledger: corrupt lines skipped, 30-day window, rejected is free, mark moves
   assert.deepEqual(seenRows(rows, "2026-12-06").map((r) => r.id), ["a"]); // b too old, c rejected
   assert.equal(markDate(p, "2026-12-01", "published"), 1);
   assert.equal(readLedger(p).find((r) => r.id === "a").state, "published");
-  assert.equal(markDate(p, "2026-12-01", "rejected"), 0); // only drafted rows move
+  assert.equal(markDate(p, "2026-12-01", "published"), 0); // only drafted rows move to published
+  assert.equal(markDate(p, "2026-12-01", "rejected"), 1); // a published row can be corrected to rejected
 });
 
 const story = (region, n) => ({ region, tag: `Tag ${n}`, headline: `Headline ${n}`, script: "salita ".repeat(95).trim(), why: "Mas mura ito.", sources: ["X"] });
@@ -262,7 +263,7 @@ test("assemble: caption stays within 600 chars even with 110-char headlines", ()
   const long = (i) => ({ ...story(i % 2 ? "ph" : "global", i), headline: "h".repeat(110) });
   const r = assemble({ date: "2026-12-06", lang: "en", stories: [long(1), long(2), long(3), long(4), long(5)], templates });
   assert.ok(r.caption.length <= 600);
-  assert.equal(r.caption.split("•").length - 1, 4); // 3-4 bullets
+  assert.equal(r.caption.split("•").length - 1, 5); // every story gets a bullet
 });
 
 test("the renderer sample episodes still validate through the shared validator", () => {

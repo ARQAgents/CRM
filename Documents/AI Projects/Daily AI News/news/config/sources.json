@@ -1,35 +1,394 @@
 {
-  "_note": "gate: none = feed is already on-topic; ai = title+summary must hit ai_terms; ph = Philippine anchor AND (ai_terms OR >=2 ph category hits). Probed live 2026-12-06.",
+  "_note": "gate: none = feed is already on-topic; ai = title+summary must hit ai_terms; ph = Philippine anchor AND (ai_terms OR >=2 ph category hits). Probed live 2026-12-06. domains: the feed and every article link must stay on these registrable domains (redirects included); tz: zone assumed for feed dates that carry none.",
   "min_working_per_region": 3,
   "sources": [
-    { "id": "openai", "outlet": "OpenAI", "region": "global", "tier": 1, "gate": "none", "url": "https://openai.com/news/rss.xml", "enabled": true },
-    { "id": "deepmind", "outlet": "Google DeepMind", "region": "global", "tier": 1, "gate": "none", "url": "https://deepmind.google/blog/rss.xml", "enabled": true },
-    { "id": "googleai", "outlet": "Google AI", "region": "global", "tier": 1, "gate": "none", "url": "https://blog.google/technology/ai/rss/", "enabled": true },
-    { "id": "nvidia", "outlet": "NVIDIA", "region": "global", "tier": 1, "gate": "ai", "url": "https://blogs.nvidia.com/feed/", "enabled": true },
-    { "id": "techcrunch", "outlet": "TechCrunch", "region": "global", "tier": 2, "gate": "none", "url": "https://techcrunch.com/category/artificial-intelligence/feed/", "enabled": true },
-    { "id": "verge", "outlet": "The Verge", "region": "global", "tier": 2, "gate": "none", "url": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml", "enabled": true },
-    { "id": "ars", "outlet": "Ars Technica", "region": "global", "tier": 2, "gate": "ai", "url": "https://feeds.arstechnica.com/arstechnica/technology-lab", "enabled": true },
-    { "id": "mittr", "outlet": "MIT Technology Review", "region": "global", "tier": 2, "gate": "none", "url": "https://www.technologyreview.com/topic/artificial-intelligence/feed", "enabled": true },
-    { "id": "wired", "outlet": "WIRED", "region": "global", "tier": 2, "gate": "none", "url": "https://www.wired.com/feed/tag/ai/latest/rss", "enabled": true },
-    { "id": "hn", "outlet": "Hacker News", "region": "global", "tier": 3, "gate": "ai", "url": "https://hnrss.org/frontpage", "enabled": true },
-    { "id": "techmeme", "outlet": "Techmeme", "region": "global", "tier": 3, "gate": "ai", "url": "https://www.techmeme.com/feed.xml", "enabled": true },
-    { "id": "rappler_tech", "outlet": "Rappler", "region": "ph", "tier": 2, "gate": "ph", "url": "https://www.rappler.com/technology/feed/", "enabled": true },
-    { "id": "rappler_biz", "outlet": "Rappler", "region": "ph", "tier": 2, "gate": "ph", "url": "https://www.rappler.com/business/feed/", "enabled": true },
-    { "id": "inq_biz", "outlet": "Inquirer", "region": "ph", "tier": 2, "gate": "ph", "url": "https://business.inquirer.net/feed", "enabled": true },
-    { "id": "inq_tech", "outlet": "Inquirer", "region": "ph", "tier": 2, "gate": "ph", "url": "https://technology.inquirer.net/feed", "enabled": true },
-    { "id": "philstar_biz", "outlet": "Philstar", "region": "ph", "tier": 2, "gate": "ph", "url": "https://www.philstar.com/rss/business", "enabled": true },
-    { "id": "bworld", "outlet": "BusinessWorld", "region": "ph", "tier": 2, "gate": "ph", "url": "https://www.bworldonline.com/feed/", "enabled": true },
-    { "id": "gma_money", "outlet": "GMA News", "region": "ph", "tier": 2, "gate": "ph", "url": "https://data.gmanetwork.com/gno/rss/money/feed.xml", "enabled": true },
-    { "id": "gma_scitech", "outlet": "GMA News", "region": "ph", "tier": 2, "gate": "ph", "url": "https://data.gmanetwork.com/gno/rss/scitech/feed.xml", "enabled": true },
-    { "id": "newsbytes", "outlet": "Newsbytes.PH", "region": "ph", "tier": 2, "gate": "ph", "url": "https://newsbytes.ph/feed/", "enabled": true },
-    { "id": "yugatech", "outlet": "YugaTech", "region": "ph", "tier": 2, "gate": "ph", "url": "https://www.yugatech.com/feed/", "enabled": true },
-    { "id": "techinasia", "outlet": "Tech in Asia", "region": "ph", "tier": 2, "gate": "ph", "url": "https://www.techinasia.com/feed", "enabled": false, "reason": "HTTP 403 to our honest UA (2026-12-06); not bypassed" },
-    { "id": "manila_bulletin", "outlet": "Manila Bulletin", "region": "ph", "tier": 2, "gate": "ph", "url": "https://mb.com.ph/rss/business", "enabled": false, "reason": "HTTP 403 (2026-12-06 probe)" },
-    { "id": "pna", "outlet": "PNA", "region": "ph", "tier": 2, "gate": "ph", "url": "https://www.pna.gov.ph/rss", "enabled": false, "reason": "HTTP 404 (2026-12-06 probe)" },
-    { "id": "anthropic", "outlet": "Anthropic", "region": "global", "tier": 1, "gate": "none", "url": "https://www.anthropic.com/rss.xml", "enabled": false, "reason": "HTTP 404, no official feed (2026-12-06 probe)" },
-    { "id": "msai", "outlet": "Microsoft AI", "region": "global", "tier": 1, "gate": "none", "url": "https://blogs.microsoft.com/ai/feed/", "enabled": false, "reason": "HTTP 410 (2026-12-06 probe)" },
-    { "id": "venturebeat", "outlet": "VentureBeat", "region": "global", "tier": 2, "gate": "none", "url": "https://venturebeat.com/category/ai/feed/", "enabled": false, "reason": "HTTP 429 (2026-12-06 probe)" },
-    { "id": "metaai", "outlet": "Meta AI", "region": "global", "tier": 1, "gate": "none", "url": "https://ai.meta.com/blog/rss/", "enabled": false, "reason": "0 items (2026-12-06 probe)" },
-    { "id": "gnews_ph_dc", "outlet": "Google News", "region": "ph", "tier": 3, "gate": "ph", "url": "https://news.google.com/rss/search?q=%22data+center%22+Philippines+when:2d&hl=en-PH&gl=PH&ceid=PH:en", "enabled": false, "reason": "P2: discovery-only; item links are redirects that need resolving" }
+    {
+      "id": "openai",
+      "outlet": "OpenAI",
+      "region": "global",
+      "tier": 1,
+      "gate": "none",
+      "url": "https://openai.com/news/rss.xml",
+      "enabled": true,
+      "domains": [
+        "openai.com"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "deepmind",
+      "outlet": "Google DeepMind",
+      "region": "global",
+      "tier": 1,
+      "gate": "none",
+      "url": "https://deepmind.google/blog/rss.xml",
+      "enabled": true,
+      "domains": [
+        "deepmind.google",
+        "google.com"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "googleai",
+      "outlet": "Google AI",
+      "region": "global",
+      "tier": 1,
+      "gate": "none",
+      "url": "https://blog.google/technology/ai/rss/",
+      "enabled": true,
+      "domains": [
+        "blog.google",
+        "google.com"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "nvidia",
+      "outlet": "NVIDIA",
+      "region": "global",
+      "tier": 1,
+      "gate": "ai",
+      "url": "https://blogs.nvidia.com/feed/",
+      "enabled": true,
+      "domains": [
+        "nvidia.com"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "techcrunch",
+      "outlet": "TechCrunch",
+      "region": "global",
+      "tier": 2,
+      "gate": "none",
+      "url": "https://techcrunch.com/category/artificial-intelligence/feed/",
+      "enabled": true,
+      "domains": [
+        "techcrunch.com"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "verge",
+      "outlet": "The Verge",
+      "region": "global",
+      "tier": 2,
+      "gate": "none",
+      "url": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",
+      "enabled": true,
+      "domains": [
+        "theverge.com"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "ars",
+      "outlet": "Ars Technica",
+      "region": "global",
+      "tier": 2,
+      "gate": "ai",
+      "url": "https://feeds.arstechnica.com/arstechnica/technology-lab",
+      "enabled": true,
+      "domains": [
+        "arstechnica.com"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "mittr",
+      "outlet": "MIT Technology Review",
+      "region": "global",
+      "tier": 2,
+      "gate": "none",
+      "url": "https://www.technologyreview.com/topic/artificial-intelligence/feed",
+      "enabled": true,
+      "domains": [
+        "technologyreview.com"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "wired",
+      "outlet": "WIRED",
+      "region": "global",
+      "tier": 2,
+      "gate": "none",
+      "url": "https://www.wired.com/feed/tag/ai/latest/rss",
+      "enabled": true,
+      "domains": [
+        "wired.com"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "hn",
+      "outlet": "Hacker News",
+      "region": "global",
+      "tier": 3,
+      "gate": "ai",
+      "url": "https://hnrss.org/frontpage",
+      "enabled": true,
+      "domains": [
+        "hnrss.org",
+        "ycombinator.com"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "techmeme",
+      "outlet": "Techmeme",
+      "region": "global",
+      "tier": 3,
+      "gate": "ai",
+      "url": "https://www.techmeme.com/feed.xml",
+      "enabled": true,
+      "domains": [
+        "techmeme.com"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "rappler_tech",
+      "outlet": "Rappler",
+      "region": "ph",
+      "tier": 2,
+      "gate": "ph",
+      "url": "https://www.rappler.com/technology/feed/",
+      "enabled": true,
+      "domains": [
+        "rappler.com"
+      ],
+      "tz": "+08:00"
+    },
+    {
+      "id": "rappler_biz",
+      "outlet": "Rappler",
+      "region": "ph",
+      "tier": 2,
+      "gate": "ph",
+      "url": "https://www.rappler.com/business/feed/",
+      "enabled": true,
+      "domains": [
+        "rappler.com"
+      ],
+      "tz": "+08:00"
+    },
+    {
+      "id": "inq_biz",
+      "outlet": "Inquirer",
+      "region": "ph",
+      "tier": 2,
+      "gate": "ph",
+      "url": "https://business.inquirer.net/feed",
+      "enabled": true,
+      "domains": [
+        "inquirer.net"
+      ],
+      "tz": "+08:00"
+    },
+    {
+      "id": "inq_tech",
+      "outlet": "Inquirer",
+      "region": "ph",
+      "tier": 2,
+      "gate": "ph",
+      "url": "https://technology.inquirer.net/feed",
+      "enabled": true,
+      "domains": [
+        "inquirer.net"
+      ],
+      "tz": "+08:00"
+    },
+    {
+      "id": "philstar_biz",
+      "outlet": "Philstar",
+      "region": "ph",
+      "tier": 2,
+      "gate": "ph",
+      "url": "https://www.philstar.com/rss/business",
+      "enabled": true,
+      "domains": [
+        "philstar.com"
+      ],
+      "tz": "+08:00"
+    },
+    {
+      "id": "bworld",
+      "outlet": "BusinessWorld",
+      "region": "ph",
+      "tier": 2,
+      "gate": "ph",
+      "url": "https://www.bworldonline.com/feed/",
+      "enabled": true,
+      "domains": [
+        "bworldonline.com"
+      ],
+      "tz": "+08:00"
+    },
+    {
+      "id": "gma_money",
+      "outlet": "GMA News",
+      "region": "ph",
+      "tier": 2,
+      "gate": "ph",
+      "url": "https://data.gmanetwork.com/gno/rss/money/feed.xml",
+      "enabled": true,
+      "domains": [
+        "gmanetwork.com"
+      ],
+      "tz": "+08:00"
+    },
+    {
+      "id": "gma_scitech",
+      "outlet": "GMA News",
+      "region": "ph",
+      "tier": 2,
+      "gate": "ph",
+      "url": "https://data.gmanetwork.com/gno/rss/scitech/feed.xml",
+      "enabled": true,
+      "domains": [
+        "gmanetwork.com"
+      ],
+      "tz": "+08:00"
+    },
+    {
+      "id": "newsbytes",
+      "outlet": "Newsbytes.PH",
+      "region": "ph",
+      "tier": 2,
+      "gate": "ph",
+      "url": "https://newsbytes.ph/feed/",
+      "enabled": true,
+      "domains": [
+        "newsbytes.ph"
+      ],
+      "tz": "+08:00"
+    },
+    {
+      "id": "yugatech",
+      "outlet": "YugaTech",
+      "region": "ph",
+      "tier": 2,
+      "gate": "ph",
+      "url": "https://www.yugatech.com/feed/",
+      "enabled": true,
+      "domains": [
+        "yugatech.com"
+      ],
+      "tz": "+08:00"
+    },
+    {
+      "id": "techinasia",
+      "outlet": "Tech in Asia",
+      "region": "ph",
+      "tier": 2,
+      "gate": "ph",
+      "url": "https://www.techinasia.com/feed",
+      "enabled": false,
+      "reason": "HTTP 403 to our honest UA (2026-12-06); not bypassed",
+      "domains": [
+        "techinasia.com"
+      ],
+      "tz": "+08:00"
+    },
+    {
+      "id": "manila_bulletin",
+      "outlet": "Manila Bulletin",
+      "region": "ph",
+      "tier": 2,
+      "gate": "ph",
+      "url": "https://mb.com.ph/rss/business",
+      "enabled": false,
+      "reason": "HTTP 403 (2026-12-06 probe)",
+      "domains": [
+        "mb.com.ph"
+      ],
+      "tz": "+08:00"
+    },
+    {
+      "id": "pna",
+      "outlet": "PNA",
+      "region": "ph",
+      "tier": 2,
+      "gate": "ph",
+      "url": "https://www.pna.gov.ph/rss",
+      "enabled": false,
+      "reason": "HTTP 404 (2026-12-06 probe)",
+      "domains": [
+        "pna.gov.ph"
+      ],
+      "tz": "+08:00"
+    },
+    {
+      "id": "anthropic",
+      "outlet": "Anthropic",
+      "region": "global",
+      "tier": 1,
+      "gate": "none",
+      "url": "https://www.anthropic.com/rss.xml",
+      "enabled": false,
+      "reason": "HTTP 404, no official feed (2026-12-06 probe)",
+      "domains": [
+        "anthropic.com"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "msai",
+      "outlet": "Microsoft AI",
+      "region": "global",
+      "tier": 1,
+      "gate": "none",
+      "url": "https://blogs.microsoft.com/ai/feed/",
+      "enabled": false,
+      "reason": "HTTP 410 (2026-12-06 probe)",
+      "domains": [
+        "microsoft.com"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "venturebeat",
+      "outlet": "VentureBeat",
+      "region": "global",
+      "tier": 2,
+      "gate": "none",
+      "url": "https://venturebeat.com/category/ai/feed/",
+      "enabled": false,
+      "reason": "HTTP 429 (2026-12-06 probe)",
+      "domains": [
+        "venturebeat.com"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "metaai",
+      "outlet": "Meta AI",
+      "region": "global",
+      "tier": 1,
+      "gate": "none",
+      "url": "https://ai.meta.com/blog/rss/",
+      "enabled": false,
+      "reason": "0 items (2026-12-06 probe)",
+      "domains": [
+        "meta.com"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "gnews_ph_dc",
+      "outlet": "Google News",
+      "region": "ph",
+      "tier": 3,
+      "gate": "ph",
+      "url": "https://news.google.com/rss/search?q=%22data+center%22+Philippines+when:2d&hl=en-PH&gl=PH&ceid=PH:en",
+      "enabled": false,
+      "reason": "P2: discovery-only; item links are redirects that need resolving",
+      "domains": [
+        "news.google.com"
+      ],
+      "tz": "+08:00"
+    }
   ]
 }

@@ -1,38 +1,37 @@
-import { fetchLimited } from "./http.mjs";
-import { stripHtml, decodeEntities } from "./text.mjs";
+import { fetchLimited } from "./net.mjs";
+import { extractBlocks } from "./html.mjs";
+import { stripHtml } from "./html.mjs";
 
 export const WINDOW_CHARS = 3500;
 const OK_CHARS = 600;
 export const MIN_USABLE_CHARS = 300;
 const BLOCK_STATUS = new Set([401, 402, 403, 429]);
 
-const paras = (html) => [...html.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)].map((m) => stripHtml(m[1]));
-const dropChrome = (html) => html.replace(/<(nav|footer|aside|form|header|script|style|noscript|figure)\b[\s\S]*?<\/\1>/gi, " ");
-
-function walkLd(node, found) {
-  if (Array.isArray(node)) return node.forEach((n) => walkLd(n, found));
-  if (!node || typeof node !== "object") return;
-  if (typeof node.articleBody === "string") found.body.push(node.articleBody);
-  const free = node.isAccessibleForFree;
-  if (free === false || (typeof free === "string" && free.toLowerCase() === "false")) found.paywalled = true;
-  for (const v of Object.values(node)) if (v && typeof v === "object") walkLd(v, found);
+function paywalled(ld) {
+  const walk = (node) => {
+    if (Array.isArray(node)) return node.some(walk);
+    if (!node || typeof node !== "object") return false;
+    const free = node.isAccessibleForFree;
+    if (free === false || (typeof free === "string" && free.toLowerCase() === "false")) return true;
+    return Object.values(node).some((v) => v && typeof v === "object" && walk(v));
+  };
+  return ld.some((raw) => { try { return walk(JSON.parse(raw)); } catch { return false; } });
 }
 
-// Candidate texts from one page, in preference order. Returns {paywalled, candidates:[{via,text}]}.
+// Candidate texts from one page, visible text only, in preference order. Returns {paywalled, candidates:[{via,text}]}.
+// JSON-LD articleBody is NEVER used as text: it is invisible to readers, so an attacker can put anything in it.
+// It is only read for the isAccessibleForFree paywall flag.
 export function extractCandidates(html, rssContent = "") {
-  const found = { body: [], paywalled: false };
-  for (const m of html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
-    try { walkLd(JSON.parse(decodeEntities(m[1]).trim()), found); } catch { /* malformed JSON-LD: ignore */ }
-  }
+  const { paras, ld } = extractBlocks(html);
   const out = [];
   const add = (via, parts) => { const text = parts.filter((p) => p.length >= 40).join("\n\n"); if (text) out.push({ via, text }); };
-  if (found.body.length) add("jsonld", [stripHtml(found.body.join(" "))]);
-  if (rssContent) add("rss", paras(rssContent).length ? paras(rssContent) : [stripHtml(rssContent)]);
-  const clean = dropChrome(html);
-  const article = clean.match(/<article\b[\s\S]*?<\/article>/i);
-  if (article) add("article", paras(article[0]));
-  add("p", paras(clean).filter((p) => p.length >= 60));
-  return { paywalled: found.paywalled, candidates: out };
+  add("article", paras.filter((p) => p.inArticle).map((p) => p.text));
+  if (rssContent) {
+    const rp = extractBlocks(rssContent).paras.map((p) => p.text);
+    add("rss", rp.length ? rp : [stripHtml(rssContent)]);
+  }
+  add("p", paras.map((p) => p.text).filter((t) => t.length >= 60));
+  return { paywalled: paywalled(ld), candidates: out };
 }
 
 export function pickText(candidates) {
@@ -69,17 +68,18 @@ export async function fetchArticle(url, opts = {}) {
   return res;
 }
 
-async function fetchPage(url, { fetchImpl, rssContent = "", timeoutMs = 10000 } = {}) {
+async function fetchPage(url, { net, domains, rssContent = "", timeoutMs = 10000 } = {}) {
   let r;
-  try { r = await fetchLimited(url, { fetchImpl, timeoutMs, maxBytes: 1_000_000, retries: 1 }); }
+  try { r = await fetchLimited(url, { net, domains, kind: "article", timeoutMs, maxBytes: 1_000_000, retries: 1 }); }
   catch (e) {
+    if (e.rejected) return { status: "error", reason: `rejected: ${e.message}`, text: "" };
     const timeout = e?.name === "TimeoutError" || e?.name === "AbortError";
     return { status: timeout ? "blocked" : "error", reason: timeout ? "timeout" : String(e.message ?? e).slice(0, 100), text: "" };
   }
   if (BLOCK_STATUS.has(r.status)) return { status: "blocked", reason: `HTTP ${r.status}`, text: "" };
   if (r.status !== 200) return { status: "error", reason: `HTTP ${r.status}`, text: "" };
-  const { paywalled, candidates } = extractCandidates(r.text, rssContent);
-  if (paywalled) return { status: "blocked", reason: "isAccessibleForFree:false", text: "" };
+  const { paywalled: pw, candidates } = extractCandidates(r.text, rssContent);
+  if (pw) return { status: "blocked", reason: "isAccessibleForFree:false", text: "" };
   const best = pickText(candidates);
   if (!best) return { status: "thin", reason: "no_text", text: "" };
   return { status: best.text.length >= OK_CHARS ? "ok" : "thin", via: best.via, text: best.text };

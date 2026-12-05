@@ -39,7 +39,7 @@ export function scoreCluster(members, { now, windowMs, scoring, topics, region }
   const relevance = Math.min(w.relevance, hits(text, [...new Set(terms)]).length * scoring.relevance_per_hit);
   const newest = Math.max(...members.map((m) => m.published));
   const recency = Math.round(w.recency * Math.max(0, 1 - (now - newest) / windowMs));
-  const outlets = new Set(members.map((m) => m.outlet)).size;
+  const outlets = Math.max(1, new Set(members.filter((m) => m.tier < 3).map((m) => m.outlet)).size); // aggregators do not corroborate
   const corroboration = scoring.corroboration_points[Math.min(outlets, 3)];
   const bestTier = Math.min(...members.map((m) => m.tier));
   const tier = scoring.tier_points[bestTier];

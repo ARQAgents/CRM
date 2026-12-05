@@ -17,7 +17,8 @@ function extract(user, inject) {
 function write(user, inject) {
   const [lo, hi] = user.match(/SCRIPT WORDS: (\d+) to (\d+)/).slice(1).map(Number);
   const outlet = user.match(/OUTLET: (.*)/)[1];
-  const quotes = [...user.split("QUOTES:\n")[1].matchAll(/^\d+\. (.+)$/gm)].map((m) => m[1]);
+  const block = user.split(/<<<QUOTES-[0-9a-f]+>>>\n/)[1].split(/\n<<<END-/)[0];
+  const quotes = [...block.matchAll(/^\d+\. (.+)$/gm)].map((m) => m[1]);
   const retry = user.includes("Fix exactly these problems");
   const parts = [];
   let words = 0;

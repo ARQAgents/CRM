@@ -1,57 +1,85 @@
-import { readFileSync, writeFileSync, appendFileSync, renameSync, existsSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
 export const SEEN_DAYS = 30;
 export const STATES = ["drafted", "published", "rejected"];
 
-export function readLedger(path, log) {
+const strs = (a) => Array.isArray(a) && a.every((x) => typeof x === "string");
+const realDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
+
+// A usable row: right fields, right types, known state. Anything else is kept in the file but ignored.
+export function validRow(r) {
+  return !!r && typeof r === "object" && typeof r.id === "string" && r.id !== "" && typeof r.date === "string" && realDate(r.date) &&
+    STATES.includes(r.state) && typeof r.region === "string" && typeof r.title_norm === "string" &&
+    strs(r.canonical_urls) && strs(r.entities) && strs(r.numbers) && strs(r.outlets);
+}
+
+// [{raw, row|null}] in file order. Unparseable and invalid lines have row=null but are never lost.
+function readLines(path) {
   if (!existsSync(path)) return [];
-  const rows = [];
-  readFileSync(path, "utf8").split("\n").forEach((line, i) => {
-    if (!line.trim()) return;
-    try {
-      const r = JSON.parse(line);
-      if (!r.id || !STATES.includes(r.state) || !/^\d{4}-\d{2}-\d{2}$/.test(r.date)) throw new Error("bad row");
-      rows.push(r);
-    } catch { log?.warn(`ledger: skipped corrupt line ${i + 1}`); }
+  const lines = readFileSync(path, "utf8").split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return lines.map((raw) => {
+    let row = null;
+    try { const r = JSON.parse(raw); if (validRow(r)) row = r; } catch { /* corrupt line */ }
+    return { raw, row };
   });
+}
+
+function writeAtomic(path, lines) {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.tmp`;
+  writeFileSync(tmp, lines.map((l) => `${l}\n`).join(""));
+  renameSync(tmp, path);
+}
+
+export function readLedger(path, log) {
+  const rows = [];
+  readLines(path).forEach((l, i) => { if (l.row) rows.push(l.row); else if (l.raw.trim()) log?.warn(`ledger: skipped corrupt or invalid line ${i + 1}`); });
   return rows;
 }
 
 const dayNum = (d) => Math.floor(Date.parse(`${d}T00:00:00Z`) / 86400e3);
 
-// Rows that make a story "seen": drafted or published within the last 30 days. rejected = free again.
+// Rows that make a story "seen": drafted or published within 30 days of the run date, before or after it. rejected = free again.
 export function seenRows(rows, date, { excludeDate = null } = {}) {
-  return rows.filter((r) => (r.state === "drafted" || r.state === "published") && r.date !== excludeDate && dayNum(date) - dayNum(r.date) < SEEN_DAYS && dayNum(r.date) <= dayNum(date));
-}
-
-export function appendRows(path, rows) {
-  mkdirSync(dirname(path), { recursive: true });
-  appendFileSync(path, rows.map((r) => JSON.stringify(r) + "\n").join(""));
-}
-
-function rewrite(path, rows) {
-  const tmp = `${path}.tmp`;
-  writeFileSync(tmp, rows.map((r) => JSON.stringify(r) + "\n").join(""));
-  renameSync(tmp, path);
-}
-
-// --force: drop the drafted rows of `date` so the re-run replaces them. Published rows are never dropped.
-export function dropDrafted(path, date, log) {
-  const rows = readLedger(path, log);
-  const keep = rows.filter((r) => !(r.date === date && r.state === "drafted"));
-  if (keep.length !== rows.length) rewrite(path, keep);
-  return rows.length - keep.length;
-}
-
-// `ledger mark <date> published|rejected`: only drafted rows move.
-export function markDate(path, date, state, log) {
-  if (!["published", "rejected"].includes(state)) throw new Error(`state must be published or rejected`);
-  const rows = readLedger(path, log);
-  let n = 0;
-  for (const r of rows) if (r.date === date && r.state === "drafted") { r.state = state; n++; }
-  if (n) rewrite(path, rows);
-  return n;
+  return rows.filter((r) => (r.state === "drafted" || r.state === "published") && r.date !== excludeDate && Math.abs(dayNum(date) - dayNum(r.date)) < SEEN_DAYS);
 }
 
 export const hasEpisodeRows = (rows, date) => rows.some((r) => r.date === date && (r.state === "drafted" || r.state === "published"));
+export const hasPublishedRows = (rows, date) => rows.some((r) => r.date === date && r.state === "published");
+
+// One atomic rewrite: drop this date's drafted rows (and published ones with forcePublished), drop any older row sharing a
+// new id (so ids stay unique), append the new rows. Corrupt/unknown lines are carried over verbatim.
+export function commitEpisode(path, date, newRows, { forcePublished = false, force = false } = {}) {
+  const ids = new Set(newRows.map((r) => r.id));
+  const kept = readLines(path).filter(({ row }) => {
+    if (!row) return true;
+    if (ids.has(row.id)) return false;
+    if (force && row.date === date && (row.state === "drafted" || (forcePublished && row.state === "published"))) return false;
+    return true;
+  }).map((l) => l.raw);
+  writeAtomic(path, [...kept, ...newRows.map((r) => JSON.stringify(r))]);
+}
+
+// Remove this date's drafted rows (used when a --force re-run ends with no episode).
+export function dropDrafted(path, date) {
+  const lines = readLines(path);
+  const kept = lines.filter(({ row }) => !(row && row.date === date && row.state === "drafted"));
+  if (kept.length !== lines.length) writeAtomic(path, kept.map((l) => l.raw));
+  return lines.length - kept.length;
+}
+
+// `ledger mark <date> published|rejected`: drafted rows move to either; published rows can be corrected to rejected.
+export function markDate(path, date, state) {
+  if (!["published", "rejected"].includes(state)) throw new Error("state must be published or rejected");
+  const lines = readLines(path);
+  let n = 0;
+  const out = lines.map((l) => {
+    const r = l.row;
+    if (r && r.date === date && (r.state === "drafted" || (r.state === "published" && state === "rejected"))) { n++; return JSON.stringify({ ...r, state }); }
+    return l.raw;
+  });
+  if (n) writeAtomic(path, out);
+  return n;
+}

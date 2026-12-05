@@ -46,7 +46,7 @@ export function buildCandidates(items, { now, windowMs, cfg, ledgerItems }) {
 }
 
 // Walk a region's ranked clusters, fetching article text, until shortlist+reserves are filled.
-async function shortlistRegion(ranked, { want, maxFetch, fetchImpl, log }) {
+async function shortlistRegion(ranked, { want, maxFetch, net, log, domainsOf }) {
   const out = [], dropped = [];
   let tried = 0;
   for (const c of ranked) {
@@ -55,7 +55,7 @@ async function shortlistRegion(ranked, { want, maxFetch, fetchImpl, log }) {
     const cands = c.members.filter((m) => m.tier < 3).sort((a, b) => a.tier - b.tier || b.published - a.published);
     let best = null;
     for (const m of cands) {
-      const art = await fetchArticle(m.url, { fetchImpl, rssContent: m.content });
+      const art = await fetchArticle(m.url, { net, domains: domainsOf(m.source), rssContent: m.content });
       if (art.status === "ok") { best = { m, art }; break; }
       if (art.status === "thin" && art.text.length >= MIN_USABLE_CHARS && (!best || art.text.length > best.art.text.length)) best = { m, art };
     }
@@ -67,16 +67,17 @@ async function shortlistRegion(ranked, { want, maxFetch, fetchImpl, log }) {
 
 const memberOut = (m) => ({ outlet: m.outlet, url: m.url, title: m.title, tier: m.tier, published: iso(m.published) });
 
-export async function gather({ cfg, args, fetchImpl, log, paths, fixturesDir }) {
+export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
   const t0 = Date.now();
   const { now, date } = args;
   const sc = cfg.scoring;
   const sources = cfg.sources.sources;
   const enabled = sources.filter((s) => s.enabled);
+  const domainsOf = (id) => sources.find((s) => s.id === id)?.domains ?? null;
   const run_id = `${date}-${randomBytes(3).toString("hex")}`;
   mkdirSync(paths.outDir, { recursive: true });
 
-  const feedResults = await loadAll(enabled, { now, maxAgeMs: sc.backfill_days * 24 * H, fetchImpl, baseDir: fixturesDir });
+  const feedResults = await loadAll(enabled, { now, maxAgeMs: sc.backfill_days * 24 * H, net, baseDir: fixturesDir });
   const feeds = feedResults.map(({ items, ...r }) => r);
   const working = (r) => feedResults.filter((f) => f.ok && f.region === r).length;
   const min = cfg.sources.min_working_per_region;
@@ -107,13 +108,13 @@ export async function gather({ cfg, args, fetchImpl, log, paths, fixturesDir }) 
 
   const per = sc.shortlist_per_region, want = per + sc.reserves_per_region;
   const byRegion = (r) => res.clusters.filter((c) => c.region === r);
-  const [g, p] = await Promise.all(["global", "ph"].map((r) => shortlistRegion(byRegion(r), { want, maxFetch: sc.max_fetch_per_region, fetchImpl, log })));
+  const [g, p] = await Promise.all(["global", "ph"].map((r) => shortlistRegion(byRegion(r), { want, maxFetch: sc.max_fetch_per_region, net, log, domainsOf })));
 
   const toStory = ({ c, primary, art }) => {
     const text = makeWindow(art.text);
     return {
       id: c.id, region: c.region, score: c.score, breakdown: c.breakdown, actionable: c.actionable,
-      tier: c.tier, newest: c.newest, topic: c.topic,
+      tier: c.tier, newest: c.newest, topic: c.topic, single_source: new Set(c.members.filter((m) => m.tier < 3).map((m) => m.outlet)).size < 2,
       primary: { outlet: primary.outlet, url: primary.url, title: primary.title, tier: primary.tier, published: iso(primary.published), via: art.via ?? null },
       members: c.members.map(memberOut),
       text_status: art.status, window_text: text,

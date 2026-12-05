@@ -4,12 +4,14 @@ import { ExitError, EXIT } from "./exit-codes.mjs";
 import { loadConfig, ROOT } from "./config.mjs";
 import { createLog } from "./log.mjs";
 import { gather } from "./gather.mjs";
-import { writeStage } from "./write.mjs";
+import { writeStage, guardRerun } from "./write.mjs";
 import { createClient } from "./llm/ollama.mjs";
-import { fixtureFetch } from "./fixture-fetch.mjs";
+import { fixtureNet } from "./fixture-fetch.mjs";
+import { realNet } from "./net.mjs";
 import { markDate } from "./ledger.mjs";
 
-const USAGE = `usage: news <gather|write|run|ledger> [flags]
+const realDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
+const USAGE =`usage: news <gather|write|run|ledger> [flags]
   gather | write | run        run one stage or both
   ledger mark <date> <published|rejected>
 flags: --date YYYY-MM-DD  --lang taglish|en  --n 4  --dry-run  --force  --now <iso>
@@ -18,13 +20,13 @@ exit:  0 ok, 1 bug/refused, 2 <3 stories, 3 feeds below minimum, 4 LLM unavailab
 
 const OPTIONS = {
   date: { type: "string" }, lang: { type: "string", default: "taglish" }, n: { type: "string", default: "4" },
-  "dry-run": { type: "boolean", default: false }, force: { type: "boolean", default: false }, now: { type: "string" },
+  "dry-run": { type: "boolean", default: false }, force: { type: "boolean", default: false }, "force-published": { type: "boolean", default: false }, now: { type: "string" },
   "from-fixtures": { type: "boolean", default: false }, "fixtures-dir": { type: "string" }, profile: { type: "string", default: "acer" },
   "out-dir": { type: "string" }, "data-dir": { type: "string" }, factcheck: { type: "boolean", default: false },
 };
 
 // Returns the process exit code. Never calls process.exit, so tests can run it in-process.
-export async function main(argv, { env = process.env, fetchImpl = fetch, quiet = false } = {}) {
+export async function main(argv, { env = process.env, net = realNet, quiet = false } = {}) {
   const log = createLog({ quiet });
   try {
     const { values: v, positionals } = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true });
@@ -34,8 +36,9 @@ export async function main(argv, { env = process.env, fetchImpl = fetch, quiet =
 
     if (cmd === "ledger") {
       const [sub, date, state] = rest;
-      if (sub !== "mark" || !/^\d{4}-\d{2}-\d{2}$/.test(date ?? "") || !state) throw new ExitError(EXIT.BUG, USAGE);
-      const n = markDate(ledger, date, state, log);
+      if (sub !== "mark" || !realDate(date ?? "") || !state) throw new ExitError(EXIT.BUG, USAGE);
+      const n = markDate(ledger, date, state);
+      if (!n) throw new ExitError(EXIT.BUG, `no rows for ${date} can be marked ${state}`);
       log.info(`ledger: ${n} row(s) for ${date} marked ${state}`);
       return EXIT.OK;
     }
@@ -44,7 +47,7 @@ export async function main(argv, { env = process.env, fetchImpl = fetch, quiet =
     const now = v.now ? Date.parse(v.now) : Date.now();
     if (Number.isNaN(now)) throw new ExitError(EXIT.BUG, `bad --now "${v.now}"`);
     const date = v.date ?? new Date(now + 8 * 3600e3).toISOString().slice(0, 10); // Manila calendar date
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new ExitError(EXIT.BUG, `bad --date "${date}"`);
+    if (!realDate(date)) throw new ExitError(EXIT.BUG, `bad --date "${date}"`);
     const n = Number(v.n);
     if (!Number.isInteger(n) || n < 3 || n > 5) throw new ExitError(EXIT.BUG, "--n must be 3, 4 or 5");
     if (!["taglish", "en"].includes(v.lang)) throw new ExitError(EXIT.BUG, `--lang must be taglish or en`);
@@ -52,10 +55,11 @@ export async function main(argv, { env = process.env, fetchImpl = fetch, quiet =
 
     const fixturesDir = v["from-fixtures"] ? resolve(v["fixtures-dir"] ?? join(ROOT, "test", "fixtures")) : null;
     const cfg = loadConfig({ env, profile: v.profile, fixturesDir });
-    const args = { date, now, lang: v.lang, n, dryRun: v["dry-run"], force: v.force };
+    const args = { date, now, lang: v.lang, n, dryRun: v["dry-run"], force: v.force, forcePublished: v["force-published"] };
     const outBase = resolve(v["out-dir"] ?? join(ROOT, "out"));
     const paths = { outDir: join(outBase, date + (args.dryRun ? "-dry" : "")), ledger };
-    const feedFetch = fixturesDir ? fixtureFetch(fixturesDir) : fetchImpl;
+    const netImpl = fixturesDir ? fixtureNet(fixturesDir) : net;
+    guardRerun({ args, paths, log }); // refuse a finished date before anything is written
 
     let llm = null;
     if (cmd !== "gather") {
@@ -64,7 +68,7 @@ export async function main(argv, { env = process.env, fetchImpl = fetch, quiet =
       log.info(`LLM ready: ${cfg.llm.model} @ ${cfg.llm.host}`);
     }
     if (cmd !== "write") {
-      const r = await gather({ cfg, args, fetchImpl: feedFetch, log, paths, fixturesDir });
+      const r = await gather({ cfg, args, net: netImpl, log, paths, fixturesDir });
       log.info(`gather: ${r.gather.shortlist.length} shortlist + ${r.gather.reserves.length} reserves -> ${paths.outDir}`);
     }
     if (cmd !== "gather") {

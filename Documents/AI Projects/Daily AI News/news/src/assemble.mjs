@@ -34,9 +34,19 @@ export function assemble({ date, lang, stories, templates }) {
   if (wc.total < WORDS.hardMin || wc.total > WORDS.hardMax) throw new Error(`episode has ${wc.total} spoken words, hard limits ${WORDS.hardMin}-${WORDS.hardMax}`);
   if (wc.total < WORDS.min || wc.total > WORDS.max) warnings.push(`episode words ${wc.total} outside target ${WORDS.min}-${WORDS.max}`);
 
-  // 3-4 headline bullets; 4 x 110 chars plus hook and hashtags always fits, the check guards template edits
-  const bullets = ordered.slice(0, 4).map((s) => `• ${s.headline}`).join("\n");
-  const caption = `${fill(tpl.caption_hook, d)}\n\n${bullets}\n\n${tpl.caption_hashtags}\n`;
+  // every story gets a bullet. Too long for 600 chars: shorter hook first, then the longest headlines fall back to their tags.
+  const build = (hook, lines) => `${hook}\n\n${lines.map((l) => `• ${l}`).join("\n")}\n\n${tpl.caption_hashtags}\n`;
+  const lines = ordered.map((s) => s.headline);
+  let hook = fill(tpl.caption_hook, d);
+  let caption = build(hook, lines);
+  if (caption.length > CAPTION_MAX) { hook = fill(tpl.caption_hook_short ?? tpl.caption_hook, d); caption = build(hook, lines); }
+  while (caption.length > CAPTION_MAX) {
+    let k = -1;
+    lines.forEach((l, i) => { if (l !== ordered[i].tag && (k < 0 || l.length > lines[k].length)) k = i; });
+    if (k < 0) break;
+    lines[k] = ordered[k].tag;
+    caption = build(hook, lines);
+  }
   if (caption.length > CAPTION_MAX) throw new Error(`caption is ${caption.length} chars, max ${CAPTION_MAX}`);
   return { episode, caption, words: wc, warnings };
 }
