@@ -41,7 +41,7 @@ export function assemble({ date, lang, stories, templates, enforceMin = false })
   const outlets = [...new Set(ordered.map((s) => s.sources[0]))];
   const build = (hook, lines) => {
     const credit = tpl.caption_sources && outlets.length ? `${tpl.caption_sources.replace("{sources}", outlets.join(", "))}\n` : "";
-    return `${hook}\n\n${lines.map((l) => `• ${l}`).join("\n")}\n\n${credit}${tpl.caption_disclaimer ? `${tpl.caption_disclaimer}\n\n` : ""}${tpl.caption_hashtags}\n`;
+    return `${hook}\n\n${lines.map((l) => `• ${l}`).join("\n")}\n\n${credit}${tpl.caption_disclaimer ? `${tpl.caption_disclaimer}\n` : ""}${tpl.caption_corrections ? `${tpl.caption_corrections}\n` : ""}${tpl.caption_disclaimer || tpl.caption_corrections ? "\n" : ""}${tpl.caption_hashtags}\n`;
   };
   const lines = ordered.map((s) => s.headline);
   let hook = fill(tpl.caption_hook, d);

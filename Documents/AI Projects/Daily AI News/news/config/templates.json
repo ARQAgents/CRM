@@ -221,7 +221,8 @@
     "caption_hashtags": "#AINews #PHBusiness #ARQAgents",
     "caption_hook_short": "ARQAgents Daily AI News:",
     "caption_sources": "Mga source: {sources}",
-    "caption_disclaimer": "AI-assisted na buod. I-verify sa orihinal na source."
+    "caption_disclaimer": "AI-assisted na buod. I-verify sa orihinal na source.",
+    "caption_corrections": "May mali? Corrections: ryan@arqagents.com"
   },
   "en": {
     "why_fallback": "Worth watching for businesses that use AI tools.",
@@ -242,6 +243,7 @@
     "caption_hashtags": "#AINews #PHBusiness #ARQAgents",
     "caption_hook_short": "ARQAgents Daily AI News:",
     "caption_sources": "Sources: {sources}",
-    "caption_disclaimer": "AI-assisted summary. Verify at the source."
+    "caption_disclaimer": "AI-assisted summary. Verify at the source.",
+    "caption_corrections": "Corrections: ryan@arqagents.com"
   }
 }
