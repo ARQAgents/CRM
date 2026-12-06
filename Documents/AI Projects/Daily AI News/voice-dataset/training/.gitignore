@@ -1,0 +1,16 @@
+# Founder voice data must never be committed.
+*
+!.gitignore
+!*.py
+!*.mjs
+!*.md
+*.wav
+*.pt
+*.pth
+*.bin
+*.npy
+*.npz
+*.csv
+*.json
+*.flac
+*.mp3
