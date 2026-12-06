@@ -1,0 +1,23 @@
+{
+  "_note": "Phase 2 approval gate. Times are Asia/Manila (+08:00). cutoff and reminders are derived in src/gate/time.mjs, never typed here. render.measured must be true (G7 timing, build step 0) before the daemon starts without --allow-unmeasured.",
+  "channel": "arq-en",
+  "lang": "en",
+  "tick_sec": 30,
+  "schedule": {
+    "preflight": "04:55",
+    "run": "05:00",
+    "start_not_after": "05:30",
+    "editor_deadline": "05:40",
+    "publish_at": "07:00",
+    "hard_stop": "07:30",
+    "recheck_lead_min": 5,
+    "reminders_before_cutoff_min": [15, 5]
+  },
+  "render": { "p95_min": 30, "measured": false, "upload_min": 5, "safety_min": 10 },
+  "pipeline": { "timeout_min": 20 },
+  "min_approved": 3,
+  "min_review_window_min": 30,
+  "red_wait_min": 10,
+  "editor": { "enabled": false },
+  "poster": { "base_url": "http://127.0.0.1:3100", "page_id": null, "poll_sec": 30 }
+}
