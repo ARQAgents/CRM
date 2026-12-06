@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { renameRetry } from "./state.mjs";
 import { dirname } from "node:path";
 import { splitText } from "./text.mjs";
 
@@ -76,7 +77,7 @@ export function authorize(update, approverId) {
 export function loadOffset(path) { try { return JSON.parse(readFileSync(path, "utf8")).offset ?? 0; } catch { return 0; } }
 export function saveOffset(path, offset) {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(`${path}.tmp`, JSON.stringify({ offset })); renameSync(`${path}.tmp`, path);
+  writeFileSync(`${path}.tmp`, JSON.stringify({ offset })); renameRetry(`${path}.tmp`, path);
 }
 
 // Long-poll loop. The offset is saved only after the update was handled, so a crash replays it (handlers are idempotent).

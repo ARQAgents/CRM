@@ -44,6 +44,16 @@ export function setStory(day, sid, to, patch = {}) {
   return { ...day, stories: day.stories.map((x) => (x === s ? { ...x, ...patch, status: to } : x)) };
 }
 
+// Windows (and antivirus scanners such as Avast) can briefly hold a file open: retry the rename a few times.
+export function renameRetry(from, to) {
+  for (let i = 0; ; i++) {
+    try { return renameSync(from, to); } catch (e) {
+      if (i >= 8 || !["EPERM", "EBUSY", "EACCES"].includes(e.code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (i + 1));
+    }
+  }
+}
+
 // Atomic save: tmp, fsync, keep the previous good file as .bak, rename. A crash at any point leaves main or .bak parseable.
 export function saveDay(path, day) {
   mkdirSync(dirname(path), { recursive: true });
@@ -51,7 +61,7 @@ export function saveDay(path, day) {
   const fd = openSync(tmp, "w");
   try { writeFileSync(fd, JSON.stringify(day, null, 2)); fsyncSync(fd); } finally { closeSync(fd); }
   if (existsSync(path)) { try { JSON.parse(readFileSync(path, "utf8")); copyFileSync(path, `${path}.bak`); } catch { /* main is already damaged: keep the older .bak */ } }
-  renameSync(tmp, path);
+  renameRetry(tmp, path);
 }
 
 const tryParse = (p) => { try { const d = JSON.parse(readFileSync(p, "utf8")); return d && typeof d === "object" && typeof d.phase === "string" ? d : null; } catch { return null; } };
