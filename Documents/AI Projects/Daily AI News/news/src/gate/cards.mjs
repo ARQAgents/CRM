@@ -8,7 +8,8 @@ const ATTRIB = /\b(according to|alleged(?:ly)?|reportedly|claims?|said|says|ayon
 
 // What the approver approves, and what a button is bound to: the text exactly as shown, nothing else.
 export const storyHash = (ep) => sha(JSON.stringify({ headline: ep.headline, script: ep.script, why: ep.why, figure: ep.figure ?? null }));
-export const isPrivate = (meta) => (meta.named ?? []).some((n) => n.kind === "person" && n.public === false);
+// A person who is not positively known to be public (public:false or unknown/null) is treated as private: reject only.
+export const isPrivate = (meta) => (meta.named ?? []).some((n) => n.kind === "person" && n.public !== true);
 export const isRed = (meta) => meta.red === true || meta.allegation === true;
 const figureText = (f) => (!f ? "" : typeof f === "string" ? f : `${f.value ?? ""} - ${f.label ?? ""}`);
 const entityLabel = (n) => (n.kind === "person" ? (n.public === true ? "person/public" : n.public === false ? "person/PRIVATE" : "person/unverified") : "entity");
@@ -22,28 +23,35 @@ export function cardA(sv, { index, total, editor }) {
   if (isRed(meta)) {
     const d = meta.allegation_detail ?? {};
     const hl = (t) => oneLine(t, 600).replace(ATTRIB, "[[$1]]");
-    const lines = (d.lines ?? []).map((id) => meta.lines.find((l) => l.id === id)).filter(Boolean).map((l) => `${l.id}: ${hl(l.text)}`);
-    L.push(`RED - ALLEGATION STORY. Matched: ${(d.words ?? []).map(clean).join(", ")}. Lines: ${(d.lines ?? []).join(", ")}. Corroborated by: ${(d.independent_sources ?? []).map(clean).join(", ") || "none"}.`);
+    const lines = (d.lines ?? []).map((id) => meta.lines.find((l) => l.id === id)).filter(Boolean).map((l) => `${oneLine(l.id, 8)}: ${hl(l.text)}`);
+    L.push(`RED - ALLEGATION STORY. Matched: ${(d.words ?? []).map((w) => oneLine(w, 60)).join(", ")}. Lines: ${(d.lines ?? []).join(", ")}. Corroborated by: ${(d.independent_sources ?? []).map((w) => oneLine(w, 100)).join(", ") || "none"}.`);
     for (const l of lines) L.push(`   ${l}`);
   }
-  if (isPrivate(meta)) L.push("PRIVATE NAME PRESENT - do not approve. (Approve is hidden; reject this story.)");
-  if (meta.review_flag) L.push(`REVIEW FLAG: weak allegation words: ${meta.review_flag.words.map(clean).join(", ")} in ${meta.review_flag.lines.join(", ")}`);
-  L.push(`HEADLINE: ${clean(ep.headline)}`, `SCRIPT: ${clean(ep.script)}`, `WHY: ${clean(ep.why)}`);
-  if (ep.figure) L.push(`FIGURE: ${clean(figureText(ep.figure))}`);
-  L.push("SOURCES (same as sources.txt):", ...sv.links.map((l) => `  ${clean(l.outlet)}: ${clean(l.url)}`));
+  if (isPrivate(meta)) L.push("PRIVATE NAME PRESENT - do not approve (a person not verified as public counts as private). Approve is hidden; reject this story.");
+  if (sv.normalized) L.push("NOTE: hidden or compatibility characters were removed from this story's text; what you see is what is hashed and posted.");
+  if (meta.review_flag) L.push(`REVIEW FLAG: weak allegation words: ${meta.review_flag.words.map((w) => oneLine(w, 60)).join(", ")} in ${meta.review_flag.lines.join(", ")}`);
+  // Only the script can span lines; its continuation lines are prefixed so no line of article text can look like a gate label.
+  L.push(`HEADLINE: ${oneLine(ep.headline, 1000)}`, `SCRIPT: ${clean(ep.script).split("\n").join("\n| ")}`, `WHY: ${oneLine(ep.why, 1000)}`);
+  if (ep.figure) L.push(`FIGURE: ${oneLine(figureText(ep.figure), 400)}`);
+  L.push("SOURCES (same as sources.txt):", ...sv.links.map((l) => `  ${oneLine(l.outlet, 200)}: ${oneLine(l.url, 600)}`));
   if (meta.wire_evidence) L.push(`WIRE: ${oneLine(meta.wire_evidence, 300)}`);
   const co = meta.copy_overlap;
   if (co) L.push(`COPY OVERLAP: longest run ${co.max_run} words (limit ${co.limit})  ${co.max_run > co.limit ? "OVER LIMIT" : "OK"}`);
-  L.push(`NAMED ENTITIES: ${(meta.named ?? []).map((n) => `${clean(n.name)} [${entityLabel(n)}]`).join(", ") || "none"}`);
-  L.push(editorLine(editor));
+  L.push(`NAMED ENTITIES: ${(meta.named ?? []).map((n) => `${oneLine(n.name, 100)} [${entityLabel(n)}]`).join(", ") || "none"}`);
+  if (!isRed(meta) && !isPrivate(meta)) L.push(editorLine(editor)); // advisory LLM text about untrusted text: never next to a story that needs the most care
   return L.join("\n");
 }
 
 // editor: null = no pass ran / not received; else {severity, notes:[{line,type,text}]}
+const ED = "EDITOR (Claude, advisory - can be manipulated)";
+const SHOWN_NOTES = 5;
 export function editorLine(editor) {
-  if (!editor) return "EDITOR (Claude): Editor pass: not received";
-  if (!editor.notes?.length) return `EDITOR (Claude): ${editor.severity === "none" ? "none" : editor.severity}`;
-  return `EDITOR (Claude): ${editor.severity}\n${editor.notes.slice(0, 2).map((n) => `  ${n.line ?? "-"} ${n.type ?? ""}: ${oneLine(n.text, 300)}`).join("\n")}`;
+  if (!editor) return `${ED}: Editor pass: not received`;
+  if (!editor.notes?.length) return `${ED}: ${editor.severity}`;
+  const more = editor.notes.length - SHOWN_NOTES;
+  return `${ED}: ${editor.severity}
+${editor.notes.slice(0, SHOWN_NOTES).map((n) => `  ${oneLine(n.line ?? "-", 8)} ${oneLine(n.type ?? "", 20)}: ${oneLine(n.text, 300)}`).join("\n")}${more > 0 ? `
+  +${more} more` : ""}`;
 }
 
 export function evidenceB(sv) {
@@ -108,4 +116,4 @@ export function statusText(day, sched) {
   return L.join("\n");
 }
 
-export const HELP = ["/status  today's state", "/pending  resend undecided cards (old buttons stop working)", "/hold  cancel the scheduled post (until 07:00)", "/skip  skip today", "/retry  retry a failed publish (before 07:30)", "/takedown <YYYY-MM-DD> [reason]  record a removal", "/help"].join("\n");
+export const HELP = ["/status  today's state", "/pending  resend undecided cards (old buttons stop working)", "/hold  cancel the scheduled post (until 07:00)", "/skip  skip today", "/retry  retry a failed publish (before 07:30)", "/confirm-published | /confirm-not-published  resolve an unconfirmed publish after checking the Page", "/takedown <YYYY-MM-DD> [reason]  record a removal", "/help"].join("\n");

@@ -43,9 +43,9 @@ export function readLedger(path, log) {
 
 const dayNum = (d) => Math.floor(Date.parse(`${d}T00:00:00Z`) / 86400e3);
 
-// Rows that make a story "seen": drafted, published, blocked or taken_down within 30 days of the run date, before or after it. rejected = free again.
+// Rows that make a story "seen": drafted, published, blocked or taken_down within 30 days (inclusive) of the run date, before or after it. rejected = free again.
 export function seenRows(rows, date, { excludeDate = null } = {}) {
-  return rows.filter((r) => SEEN_STATES.includes(r.state) && r.date !== excludeDate && Math.abs(dayNum(date) - dayNum(r.date)) < SEEN_DAYS);
+  return rows.filter((r) => SEEN_STATES.includes(r.state) && r.date !== excludeDate && Math.abs(dayNum(date) - dayNum(r.date)) <= SEEN_DAYS);
 }
 
 export const hasEpisodeRows = (rows, date) => rows.some((r) => r.date === date && SEEN_STATES.includes(r.state));
