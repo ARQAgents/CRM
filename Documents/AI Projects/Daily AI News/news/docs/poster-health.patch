@@ -1,0 +1,25 @@
+Add GET /api/health/facebook to the social-poster (server.js). Used by the news gate preflight.
+Apply on the G7 inside the poster folder:   git apply --check <path>\poster-health.patch   then   git apply <path>\poster-health.patch
+Then restart the poster. Test:   curl http://127.0.0.1:3100/api/health/facebook   (expect {"ok":true,"expires_at":...,"page_id":"..."}; the token is never in the answer).
+Made against the copy in "Social Media Poster/.claude/worktrees/aqragents-social-poster-e156f8" (commit 2b32995). If the live server.js differs, `git apply` will say so: do not force it.
+
+--- a/server.js
++++ b/server.js
+@@ -585,6 +585,17 @@
+       });
+     }
+ 
++    // Token health for the news gate's preflight. Asks Facebook every time (no cache) and NEVER returns the token:
++    // {ok, expires_at, page_id}. expires_at is an ISO time, or null for a token that does not expire. unknown:true = Facebook could not be asked.
++    if (req.method === 'GET' && url.pathname === '/api/health/facebook') {
++      const want = url.searchParams.get('page');
++      const pg = want ? pageById(want) : primaryPage();
++      if (!pg?.token) return send(res, 400, { ok: false, error: 'page not configured' });
++      tokCache.delete(pg.token);
++      const v = await fbTokenInfo(pg);
++      return send(res, 200, { ok: v?.valid === true, ...(v?.valid == null ? { unknown: true } : {}), expires_at: v?.expires ? new Date(v.expires * 1000).toISOString() : null, page_id: pg.id });
++    }
++
+     if (req.method === 'POST' && url.pathname === '/api/upload') {
+       const orig = decodeURIComponent(req.headers['x-filename'] || 'file');
+       const ext = path.extname(orig).toLowerCase();

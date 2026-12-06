@@ -1,0 +1,26 @@
+{
+  "provider": "anthropic",
+  "anthropic": {
+    "model": "claude-haiku-5-5",
+    "write_effort": "medium",
+    "check_effort": "high",
+    "price_in_per_mtok": 0.10,
+    "price_out_per_mtok": 0.50,
+    "write_max_tokens": 12000,
+    "check_max_tokens": 16000,
+    "timeout_ms": 120000,
+    "retries": 2,
+    "retry_delay_ms": 800,
+    "cap_php": 50,
+    "php_per_usd": 58,
+    "run_cap_usd": 0.10
+  },
+  "host": "http://127.0.0.1:11434",
+  "num_ctx": 4096,
+  "keep_alive": "10m",
+  "warmup_timeout_ms": 300000,
+  "call_timeout_ms": 600000,
+  "seed": 7,
+  "temperature": { "extract": 0, "write": 0.3 },
+  "profiles": { "acer": { "model": "qwen2.5:7b" }, "g7": { "model": "qwen2.5:3b" } }
+}

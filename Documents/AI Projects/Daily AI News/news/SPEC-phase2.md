@@ -1,0 +1,172 @@
+# Daily AI News - Phase 2: Approval Gate + Publish (MVP Spec)
+
+Owner: pia. Consumers: aris (review), cody (build), queenie (test), dara (go-live sign-off).
+Builds on `SPEC.md` (Legal controls, "Phase 2 must show", Go-live blockers are mandatory here) and `ARCHITECTURE.md`.
+
+## Problem
+The Haiku pipeline writes a legally-sensitive daily news episode; nothing may reach the ARQAgents Page until the founder has seen each story with its evidence and approved it, and a mistake can be removed fast.
+
+## Decisions (final unless founder overrides)
+| Topic | Decision |
+|---|---|
+| Writer | API pipeline (Haiku) on the G7. Claude Desktop = read-only second editor, advisory only. |
+| Language default | **EN for launch, Taglish after a voice test.** SPEC.md says taglish; override because Kokoro speaks Taglish via a homemade G2P (unvalidated listener quality) and the Filipino allegation list is the weakest legal control. Flip `lang` in `config/gate.json` after 5 consecutive approved EN days AND the founder approves a Taglish sample voice. |
+| Platform | Facebook Page only (ARQAgents). No IG/TikTok in this phase. |
+| Edits | **Reject-only.** No typed text replacement: any edit invalidates the claim check, support ids, and archive hash. A bad story is rejected, not fixed. |
+| Timeout | No decision by cutoff = no publish, ever. Never auto-approve, never "approve on silence". |
+| Partial approval | Approved stories >= 3 -> re-assemble the cut from approved stories only (code, no LLM) and ask for one final confirm. < 3 -> skip the day. |
+| Human-rejected stories | Stay blocked in the ledger 30 days (reappearing tomorrow is the worst outcome). Expired/skipped day frees its stories. |
+| Runtime | One Node app under PM2 on the G7: `news-gate` (scheduler + Telegram long-poll bot + poster client). No PowerShell jobs, no webhook (G7 is behind NAT). |
+| Timezone | All times computed in `Asia/Manila` via Intl, never machine-local time (the Acer clock is on UTC+7; do not trust either box's zone). |
+
+## Daily timeline (PHT, all configurable in `config/gate.json`)
+| Time | Step | If it fails |
+|---|---|---|
+| 04:55 | Preflight: poster up (`GET /api/status`), FB token valid, Telegram reachable, free disk on D:, API spend cap OK | Telegram alert, day = SKIPPED_PREFLIGHT |
+| 05:00 | `node bin/news.mjs run --lang en` (child process, 20 min timeout) | exit 2/3/4/5 -> alert with reason, day SKIPPED |
+| 05:30 | Claude editor pass window closes (task runs ~05:15-05:30) | no notes by 05:40 -> proceed, card says "Editor pass: not received" |
+| 05:45 | Approval request sent (per-story cards, see below) | send failure retried 3x then alert via log + PM2 |
+| 06:00, 06:10 | Reminder (one line, no content change) | - |
+| **06:15** | **Approval cutoff.** Undecided stories = REJECTED(timeout); day EXPIRED if < 3 approved | notify "No publish today (timeout)" |
+| after final confirm | Render: `node video/build.mjs <approved episode.json> <outDir> --render` | render budget 30 min; fail/overrun -> no publish, alert |
+| 07:00 | Poster publishes (scheduled via poster, see Publish) | poster failure -> alert at 07:02 |
+| 07:30 | Hard stop: a post that is not published by 07:30 is never auto-published | founder may `/retry` manually |
+
+Final confirm must arrive by 06:15 too. Cutoff must be validated: cody measures G7 render time on the 4-story sample in P0; if p95 render > 30 min, move cutoff earlier (do not shorten the safety review).
+
+## Telegram flow
+Bot: its own BotFather bot ("ARQ News Gate"). Token + approver id in `D:\Server\news-gate\.env` on the G7 only (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_APPROVER_ID`). Never logged, never committed, never sent to Claude.
+Auth: private chat only; every update checked against `TELEGRAM_APPROVER_ID` (numeric user id, not username). Anyone else: ignored silently, logged (id only). Setup helper `node gate.mjs whoami` prints the sender id of the next message so the founder can fill the .env himself.
+Rendering: plain text, no parse_mode (article/editor text is untrusted; no markdown/HTML injection). Messages split at 3,800 chars.
+
+### Per story, 2 messages (all stories are sent before any decision matters)
+**Message A: the card**
+```
+STORY 2/4  [GLOBAL|PH]   id:7aee   v:3fa91c   (v = first 6 hex of text sha256)
+[RED BANNER if allegation:true - see below]
+HEADLINE: ...
+SCRIPT: ... (full script, as it will be spoken)
+WHY: ...
+FIGURE: value - label (if any)
+SOURCES (from sources.txt):
+  Outlet: URL     (every URL for this story)
+WIRE: <form + matched text>        (only if a wire was detected)
+COPY OVERLAP: longest run 5 words (limit 8)  OK
+NAMED ENTITIES: Globe Telecom [org/public], Vince Yamat [person/public: "President and CEO" per article]
+  (any entity flagged private -> "PRIVATE NAME PRESENT - do not approve" and Approve is hidden)
+EDITOR (Claude): none | note | concern + <=2 lines
+```
+**Message B: evidence + buttons**
+```
+EVIDENCE (per line: source sentence verbatim, asserter, URL)
+H  "headline text"
+   asserter: reporter | support: "<verbatim sentence S2>" (<url>)
+S1 "..." asserter: quoted:Vince Yamat | support: "..."
+...
+WHY "..." support: "..."
+```
+Buttons are only on message B, so the approver must scroll past the evidence: `[Approve] [Reject]` (inline keyboard). Callback data = `act:storyId:vhash`; a tap whose `vhash` does not match the current story text is refused ("stale card, resend /pending"). Taps are idempotent; a decision can be changed until the day's final confirm (`[Undo]` shows after a decision; undo is logged).
+
+**RED banner (allegation:true):** top of card A: `RED - ALLEGATION STORY. Matched: [words]. Lines: [..]. Corroborated by: domainA, domainB.` No Approve button. Buttons: `[Reject] [Approve (type to confirm)]`. The second sends: `Type exactly: APPROVE RED 7aee` (id = first 4 of story id). Exact, case-sensitive text from the approver within 10 min = approved; anything else is ignored with a reply; a button tap alone never approves a red story. Attribution words ("according to", "alleged") shown highlighted in the lines.
+
+### After all stories decided (or at cutoff)
+Message C: the cut. Shows: approved count, rejected list (with reason: rejected / timeout), the final caption.txt text, final sources.txt, estimated duration, language. Buttons: `[Approve cut & render] [Cancel day]`. Only this tap starts the render. Fewer than 3 approved: message says "Only N approved: day will be skipped", button is `[Skip day]`.
+Then: dropped stories digest (message D, sent right after the cards, informational): each dropped story, its flags and actions from `episode.meta.json`, so the approver sees what the machine refused. No buttons.
+
+### Commands
+`/status` (today's state, per-story decisions, scheduled time) | `/pending` (resend undecided cards) | `/hold` (cancel the scheduled publish; allowed until 07:00, calls `DELETE /api/posts/:id` on the poster) | `/skip` (skip today) | `/retry` (retry a failed publish, only before 07:30) | `/takedown <YYYY-MM-DD>` (runbook, below) | `/help`.
+
+## State machine (persisted to `data/gate/<date>.json`, atomic write + `.bak`; resumes after PM2 restart; expired by time on resume)
+Day:
+`IDLE -> GATHERING -> DRAFTED -> AWAITING_APPROVAL -> CUT_PROPOSED -> CUT_APPROVED -> RENDERING -> RENDERED -> SCHEDULED -> PUBLISHED`
+Terminal alternatives: `SKIPPED_PREFLIGHT | SKIPPED_PIPELINE (exit 2/3/4/5) | EXPIRED (cutoff, < 3 approved or cut unconfirmed) | SKIPPED_BY_FOUNDER | HELD | RENDER_FAILED | PUBLISH_FAILED | TAKEN_DOWN`.
+Story: `PENDING -> APPROVED | REJECTED | REJECTED_TIMEOUT` (red: `PENDING -> RED_CONFIRM_WAIT -> APPROVED | REJECTED`).
+Rules: only forward transitions plus founder Undo before CUT_APPROVED; every transition is one approver-log line; a second `run` for the same date is refused unless founder issues `/skip` first (no silent re-draft after cards were sent; `--force` on gate days requires a fresh request message and invalidates old buttons through the `vhash`).
+Ledger: PUBLISHED -> `ledger mark published`; individually rejected stories keep `drafted` (blocked 30d); EXPIRED/SKIPPED day -> stories freed (`rejected` state). Cody: current ledger CLI marks per date; add a per-story mark.
+
+## Publish via social-poster (read from `server.js`; poster listens 127.0.0.1:3100, local-only, CSRF: no `Origin` header, JSON `Content-Type`)
+1. `POST /api/upload`, raw mp4 body, header `x-filename: arq-daily-ai-news-<date>.mp4` -> `{file}` (uuid.mp4, 2 GB cap).
+2. `POST /api/post` JSON: `{platforms:["facebook"], caption:<approved caption.txt>, media:{file}, page:<ARQAgents Page id>, when:<ISO of 07:00 PHT>}` -> post `{id, status:"scheduled"}`. `when` must be in the future or the poster rejects it. Poster tick = 20 s, so publish lands 07:00:00-07:00:20. Poster rule: >30 min late becomes `missed`, never auto-published (fits our 07:30 stop).
+3. Store poster `post.id` in the gate state (idempotency: on restart, never POST twice for the same date; check `GET /api/posts` for the id first).
+4. Poll `GET /api/posts` after 07:00 until status `done|failed|partial|missed`; Telegram message with result and FB post id/permalink from `results.facebook`. Cody confirms the result shape in the poster's `fbPost`; if no permalink is returned, compose from page id + post id.
+5. Takes the artifacts from `out/<date>/` only after re-checking that the sha256 of the episode.json being rendered equals the approved cut hash (render and publish refuse otherwise).
+6. Poster is a separate PM2 app; the gate holds no Facebook credentials. Poster production path on the G7 and its Page id must be recorded in `config/gate.json` (the copy found on the Acer is a worktree, not the live one). Known blocker: the poster's FB Page token expired 2026-10-29 per the build log; preflight must prove it valid before this phase is called done.
+7. Poster does not delete from Facebook (its DELETE only removes its own record). Takedown from Facebook is manual in MVP (see runbook).
+Renderer: `video/build.mjs` (`--render`) = Kokoro TTS + HyperFrames, output `arq-daily-ai-news-<date>.mp4`, 1920x1080. `episode.json` must not carry `sample:true`. On the G7 set `KOKORO_CACHE=D:\Server\models\kokoro` (C: is nearly full). Re-assembly with fewer stories must regenerate intro rundown, bridge (drop it if only one region remains), caption and sources.txt from the existing templates and pass `video/validate.mjs`. The 400-word floor is relaxed to 300 for an approved-subset cut (3 stories ~ 330 words). Deviation from SPEC, intentional: a short true episode beats a skipped day.
+
+## Approver log (go-live blocker: "who, when, what text, archive sha256")
+`D:\Server\news-gate\approvals\<date>.jsonl`, append-only, one JSON per line, hash-chained (`prev_hash` = sha256 of previous line) so edits are detectable. Fields: `ts_utc`, `ts_pht`, `approver_telegram_id`, `approver_name_at_time`, `event` (card_sent | approve | reject | undo | red_confirm_typed | cut_approved | timeout | skipped | hold | render_start | scheduled | published | takedown), `story_id`, `text_sha256` (sha256 of canonical `{headline, script, why, figure}` as shown), `archive_sha256` (from `sources/<id>.json`), `episode_sha256`, `typed_text` (red only), `editor_notes_sha256`, `message_id`, `gate_version`. The log is the only record of approval; the Telegram chat is not.
+
+## Archive retention (go-live blocker)
+Keep 2 years then delete: `out/<date>/sources/`, `episode.json`, `episode.meta.json`, `caption.txt`, `sources.txt`, `editor-notes.*`, `approvals/<date>.jsonl`, takedown/correction records. Keep 90 days then delete: mp4 (and the poster's uploaded copy), `candidates.json`, run logs. Storage on D:, folder ACL limited to the G7 user, not git, not web-served, not synced to a public cloud. Nightly copy to a second local drive (P1). Purge job: monthly, PM2 cron, dry-run log first month. The approver log contains the founder's Telegram id only; no reader/customer personal data is collected (dara: confirm).
+
+## Correction / takedown runbook (go-live blocker; text goes in the Page About and the caption)
+- Intake: every caption ends with `Corrections: ryan@arqagents.com` (code template, caption must stay <= 600 chars, link-free). Also Page Messenger. Owner: founder (single person; no backup exists, so a complaint sits unread when he is unreachable - accepted risk, noted for dara).
+- SLA: acknowledge within 24 h. **Credible complaint about a named person/company (defamation, privacy, wrong allegation): remove the post within 4 h of reading it, investigate afterwards.** Factual error without a person-harm angle: correct within 24 h.
+- Remove: Facebook Page UI, delete the post (a video with 4 stories cannot be partly edited; whole post goes). Then `/takedown <date>` in Telegram: bot asks which story/reason, writes `out/<date>/takedown.json` (`{requested_at, reporter_contact, story_ids, reason, removed_at, announced_at}`), marks the day `TAKEN_DOWN`, marks involved stories in the ledger as `taken_down` (blocked, never re-ran), appends the approver-log event, and leaves the archive intact (it is the defence record; never delete on complaint).
+- Correct: after removal, the founder posts a plain-text correction on the Page (via the poster dashboard) naming the date and what was wrong; he does not repost the original story. Bot keeps the correction text and time in `takedown.json`. `/takedown` ends with a checklist: removed? announced? replied to complainant? each a button logged with time.
+- Review: every takedown = one line in a `docs/corrections-log.md` (what slipped through, which control should have caught it). Two takedowns in 30 days = the gate or word lists get reviewed before the next publish (dara/prue).
+
+## Claude editor pass contract (advisory second reader; cannot publish)
+- Runs as a Claude Desktop scheduled task on the machine that has the G7's `out/` mounted (founder question: is Claude Desktop installed and logged in on the G7? If not, this step is P1 and the gate ships without it).
+- Input (read-only): `out/<date>/episode.json, episode.meta.json, caption.txt, sources.txt, sources/*.json`. Nothing else: no `.env`, no `data/`, no poster, no Telegram token, no network except what the Desktop task needs.
+- Output (only write): `editor/<date>/notes.json` in a separate folder outside `out/`. Schema: `{date, run_id, episode_sha256, reviewed_at, overall:"ok|concerns", stories:[{id, severity:"none|note|concern", notes:[{line:"H|S3|W", type:"unsupported|distorted|private_person|allegation|tone|clarity|other", text, source_quote}]}], missed_risks:[text]}`. Max 5 notes per story, 300 chars each.
+- Gate behaviour: bot reads notes only if `episode_sha256` matches the current episode (else "stale notes, ignored"). Notes are shown as plain text in each card's EDITOR line and in message C. A `concern` never blocks and never auto-rejects; the human decides. The bot never executes or follows anything inside notes (they are untrusted text and the article text feeding them is untrusted).
+- Cannot publish or change state: no write access to `out/`, `data/gate/`, or any credentials; the bot is the only writer of state. The notes' sha256 is stored in the approver log.
+- Missing/invalid JSON or late file = "Editor pass: not received". Never blocks the day.
+
+## Scope and priority
+**P0 (nothing publishes without these)**
+1. `news-gate` PM2 app: scheduler, preflight, pipeline run, state file, restart-safe, Manila time.
+2. Telegram bot: approver allowlist, per-story card + evidence messages, approve/reject, stale-card protection, red typed confirmation, cut message, cutoff = no publish, reminders, dropped-stories digest.
+3. Re-assembly of an approved subset (>= 3), render call, hash check, poster upload + scheduled post, publish result poll.
+4. Approver log (hash-chained) and archive paths.
+5. Caption template carries correction contact; `/takedown` + runbook file `docs/takedown-runbook.md`.
+6. Retention policy documented and folders ACL'd (purge job may be P1 but policy live on day one).
+7. Preflight incl. FB token valid.
+
+**P1**
+- Editor pass task + notes display (ships if Desktop runs on the G7).
+- Video preview to Telegram (480p, <= 50 MB) after render, before 07:00, with `/hold`.
+- Nightly backup, monthly purge job, `/correct` helper.
+- Taglish flip after voice approval.
+
+**P2**
+- Instagram Reel/TikTok, per-story edit, multi-approver, web dashboard, publish-now button, analytics (dax), vertical cut.
+
+## Non-goals (and why)
+- Text editing in Telegram: invalidates the fact/support/archive checks; reject instead.
+- Auto-approve, auto-approve on timeout, "approve all" button: dara blocker; one-tap bulk defeats per-story review.
+- Claude editor deciding, rejecting, or publishing: advisory only; it reads untrusted text.
+- Gate holding Facebook/Anthropic/Meta credentials: the poster and pipeline keep theirs.
+- Multi-user approval, roles, web UI: one founder, Telegram is enough.
+- Deleting from Facebook via the bot/poster: manual in MVP, bot only tracks it.
+- Re-running the LLM to "fix" a rejected story or replace it after cards are out: the replacement would be unreviewed by the editor pass and shortens the review window; reserves are used only before the request goes out.
+- Any publishing to IG/TikTok, music, thumbnails, vertical cut.
+- Running anything daily on the Acer.
+
+## Acceptance criteria (queenie)
+1. Only the allowlisted Telegram user id can act; another account's taps and messages change nothing and are logged by id.
+2. For each story the cards show: headline, script, why, source URLs (match sources.txt), per-line verbatim support + asserter + URL, named entities with public/private flag, wire evidence line when present, copy-overlap value vs limit 8, editor line. A fixture with a private-name entity shows no Approve button.
+3. An `allegation:true` fixture shows the RED banner with matched words and corroborating domains; button tap alone does not approve; typing a wrong string does not approve; `APPROVE RED <id4>` does; the log records the typed text.
+4. A tap on a card whose text changed (stale `vhash`) is refused.
+5. No decision by 06:15 -> state EXPIRED, no render, no poster call, notification sent. Reproduce with a mocked clock. A story without a decision at cutoff is REJECTED_TIMEOUT.
+6. 4 stories, 3 approved -> cut message lists 3, re-assembled episode passes `validate.mjs`, caption/sources.txt match the 3 stories, rendered video has 3 stories. 2 approved -> day skipped, no render.
+7. Render starts only after the cut approval; episode sha256 changed after approval -> render/publish refused.
+8. Publish: poster receives upload + `POST /api/post` with `when` 07:00 PHT, platform `facebook` only, caption = approved caption; no duplicate post after a PM2 restart mid-day; `/hold` deletes the scheduled poster post; nothing is published after 07:30 automatically.
+9. Preflight failure (poster down, FB token invalid, spend cap) sends an alert and skips the day.
+10. Approver log: every action present with ts, user id, story id, text sha256, archive sha256; editing a past line breaks the chain verification (`node gate.mjs verify-log <date>`).
+11. Restart `news-gate` at each state: resumes without resending cards or double-posting; restart after cutoff -> EXPIRED.
+12. `/takedown` produces `takedown.json`, marks ledger, keeps archive, logs the event; a taken-down story does not return within 30 days.
+13. Editor notes: valid file shown, stale hash ignored, missing file does not delay the 05:45 request, notes with markup/injection text render as plain text and change no state.
+14. Times are correct when the machine zone is UTC+7 or UTC (mock both).
+15. Bot token appears in no log, state file, or message; `.env` not in git.
+16. Retention doc present, folder ACLs set, caption <= 600 chars with correction contact and no links.
+17. Live dry-run on the G7: one real day from 05:00 to a scheduled (not published) post, then one real published day watched by the founder before dara signs off.
+
+## Open questions for the founder (decide before build)
+1. Is Claude Desktop installed and left running on the G7? If not, editor pass = P1.
+2. Confirm EN-at-launch default (overrides SPEC taglish).
+3. Confirm the 06:15 cutoff after cody's G7 render timing.
+4. Confirm the Page id and the live poster install path on the G7; renew the FB Page token if still expired.
+5. Accept the single-person correction SLA risk (no backup responder) or name one.

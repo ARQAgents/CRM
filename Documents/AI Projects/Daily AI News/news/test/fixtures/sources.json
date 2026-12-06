@@ -1,0 +1,123 @@
+{
+  "_note": "Offline fixture feed set; now = 2026-12-05T21:00:00Z, date = 2026-12-06",
+  "min_working_per_region": 3,
+  "sources": [
+    {
+      "id": "fx_lab",
+      "outlet": "Fixture Labs",
+      "region": "global",
+      "tier": 1,
+      "gate": "none",
+      "url": "file:feeds/lab.xml",
+      "enabled": true,
+      "domains": [
+        "fixtures.test"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "fx_press1",
+      "outlet": "Tech Daily",
+      "region": "global",
+      "tier": 2,
+      "gate": "none",
+      "url": "file:feeds/press1.xml",
+      "enabled": true,
+      "domains": [
+        "fixtures.test"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "fx_press2",
+      "outlet": "AI Wire",
+      "region": "global",
+      "tier": 2,
+      "gate": "ai",
+      "url": "file:feeds/press2.xml",
+      "enabled": true,
+      "domains": [
+        "fixtures.test"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "fx_agg",
+      "outlet": "HN Fixture",
+      "region": "global",
+      "tier": 3,
+      "gate": "ai",
+      "url": "file:feeds/agg.xml",
+      "enabled": true,
+      "domains": [
+        "fixtures.test"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "fx_dead_g",
+      "outlet": "Dead Global",
+      "region": "global",
+      "tier": 2,
+      "gate": "none",
+      "url": "file:feeds/missing-g.xml",
+      "enabled": true,
+      "domains": [
+        "fixtures.test"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "fx_mt",
+      "outlet": "Manila Tech",
+      "region": "ph",
+      "tier": 2,
+      "gate": "ph",
+      "url": "file:feeds/mt.xml",
+      "enabled": true,
+      "domains": [
+        "fixtures.test"
+      ],
+      "tz": "+08:00"
+    },
+    {
+      "id": "fx_pb",
+      "outlet": "PH Business",
+      "region": "ph",
+      "tier": 2,
+      "gate": "ph",
+      "url": "file:feeds/pb.xml",
+      "enabled": true,
+      "domains": [
+        "fixtures.test"
+      ],
+      "tz": "+08:00"
+    },
+    {
+      "id": "fx_nb",
+      "outlet": "Newsbytes Fixture",
+      "region": "ph",
+      "tier": 2,
+      "gate": "ph",
+      "url": "file:feeds/nb.xml",
+      "enabled": true,
+      "domains": [
+        "fixtures.test"
+      ],
+      "tz": "+08:00"
+    },
+    {
+      "id": "fx_dead_p",
+      "outlet": "Dead PH",
+      "region": "ph",
+      "tier": 2,
+      "gate": "ph",
+      "url": "file:feeds/missing-p.xml",
+      "enabled": true,
+      "domains": [
+        "fixtures.test"
+      ],
+      "tz": "+08:00"
+    }
+  ]
+}

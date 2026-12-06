@@ -1,0 +1,6 @@
+node_modules/
+samples/
+out/
+*.wav
+*.mp3
+*.captions.json

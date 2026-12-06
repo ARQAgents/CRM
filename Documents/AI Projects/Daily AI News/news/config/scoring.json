@@ -1,0 +1,19 @@
+{
+  "min_score": 20,
+  "min_relevance": 1,
+  "weights": { "relevance": 35, "recency": 20, "corroboration": 20, "tier": 10, "concreteness": 10 },
+  "tier_points": { "1": 10, "2": 6, "3": 2 },
+  "corroboration_points": { "1": 0, "2": 12, "3": 20 },
+  "relevance_per_hit": 12,
+  "hype_penalty": 15,
+  "business_terms": ["price", "pricing", "cost", "cheaper", "free", "subscription", "plan", "tool", "app", "api", "platform", "launch", "customers", "small business", "sme", "msme", "startup", "jobs", "workers", "hiring", "layoff", "regulation", "rule", "rules", "law", "ban", "tax", "payment", "payments", "telco", "internet", "power", "electricity", "rate", "rates", "data center", "productivity", "automation", "agent", "agents", "enterprise", "security", "privacy", "scam", "fraud", "deadline", "required", "mandatory"],
+  "hype_terms": ["\\bcould\\b", "\\bmight\\b", "\\bmay\\s+(?!\\d)", "\\brumou?rs?\\b", "\\bleak(s|ed)?\\b", "\\breportedly\\b", "\\bin talks\\b", "\\braises?\\s+\\$", "\\bseries [a-d]\\b", "\\bfunding round\\b", "\\bbenchmark", "\\bleaderboard", "\\bcelebrity\\b", "\\bfeud\\b", "\\blawsuit\\b"],
+  "actionable_terms": ["price", "pricing", "free", "launch", "launches", "launched", "available", "rollout", "rolls out", "deadline", "rule", "rules", "regulation", "ban", "law", "now live", "subscription", "plan", "api", "deprecat*", "shut down", "shutting down", "required", "mandatory", "circular", "tool", "release", "releases", "introduces", "unveils", "update"],
+  "shortlist_per_region": 4,
+  "reserves_per_region": 3,
+  "max_fetch_per_region": 14,
+  "window_hours": 30,
+  "backfill_days": 5,
+  "min_global_for_no_backfill": 2,
+  "cluster_max": 8
+}

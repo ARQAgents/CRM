@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "voice-recorder",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["Documents/AI Projects/Daily AI News/voice-dataset/recorder/server.mjs"],
+      "port": 3210
+    }
+  ]
+}

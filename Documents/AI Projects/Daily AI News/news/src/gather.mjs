@@ -1,0 +1,154 @@
+import { createHash, randomBytes } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { loadAll } from "./feeds.mjs";
+import { enrich, cluster, ledgerItem, matchesLedger, titleNorm } from "./cluster.mjs";
+import { passesGate, scoreCluster } from "./score.mjs";
+import { fetchArticle, makeWindow, MIN_USABLE_CHARS } from "./article.mjs";
+import { entities, stripOutlet } from "./text.mjs";
+import { readLedger, seenRows } from "./ledger.mjs";
+import { rankCmp } from "./select.mjs";
+import { ExitError, EXIT } from "./exit-codes.mjs";
+import { detectWire } from "./wire.mjs";
+
+const H = 3600e3;
+const sha = (s) => createHash("sha1").update(s).digest("hex").slice(0, 10);
+const iso = (t) => new Date(t).toISOString();
+
+export function writeJson(path, obj) { writeFileSync(path, JSON.stringify(obj, null, 2)); }
+
+// Items -> scored, ledger-filtered clusters for one freshness window.
+export function buildCandidates(items, { now, windowMs, cfg, ledgerItems }) {
+  const stop = new Set(cfg.stoplist.stop);
+  const drops = { gate: 0, ledger: 0, tier3_only: 0, below_floor: 0, no_relevance: 0 };
+  const samples = [];
+  const fresh = items.filter((i) => i.published >= now - windowMs);
+  const passed = [];
+  for (const it of fresh) {
+    const g = passesGate(it, cfg.topics);
+    if (g.ok) passed.push(it);
+    else { drops.gate++; if (samples.length < 40) samples.push({ title: it.title, source: it.source, reason: g.reason }); }
+  }
+  const clusters = [];
+  for (const members of cluster(passed, cfg.scoring.cluster_max)) {
+    if (members.some((m) => matchesLedger(m, ledgerItems))) { drops.ledger++; continue; }
+    const real = members.filter((m) => m.tier < 3);
+    if (!real.length) { drops.tier3_only++; continue; }
+    const region = real.some((m) => m.region === "ph") ? "ph" : "global";
+    const s = scoreCluster(members, { now, windowMs, scoring: cfg.scoring, topics: cfg.topics, region });
+    if (s.breakdown.relevance < (cfg.scoring.min_relevance ?? 1)) s.drop = "no_business_relevance";
+    const lead = [...real].sort((a, b) => a.tier - b.tier || b.published - a.published)[0];
+    const titleEnts = [...entities(stripOutlet(lead.title), stop)];
+    clusters.push({ region, members, lead, ...s, tier: Math.min(...members.map((m) => m.tier)), newest: Math.max(...members.map((m) => m.published)), topic: titleEnts[0] ?? null });
+  }
+  for (const c of clusters) c.id = sha(c.lead.canon ?? c.lead.url);
+  const noRel = clusters.filter((c) => c.drop);
+  const kept = clusters.filter((c) => !c.drop && c.score >= cfg.scoring.min_score);
+  drops.no_relevance = noRel.length;
+  drops.below_floor = clusters.length - kept.length - noRel.length;
+  return { clusters: kept.sort(rankCmp), all: clusters, drops, samples, fresh: fresh.length, passed: passed.length };
+}
+
+// Walk a region's ranked clusters, fetching article text, until shortlist+reserves are filled.
+async function shortlistRegion(ranked, { want, maxFetch, net, log, domainsOf }) {
+  const out = [], dropped = [];
+  let tried = 0;
+  for (const c of ranked) {
+    if (out.length >= want || tried >= maxFetch) break;
+    tried++;
+    const cands = c.members.filter((m) => m.tier < 3).sort((a, b) => a.tier - b.tier || b.published - a.published);
+    let best = null;
+    for (const m of cands) {
+      const art = await fetchArticle(m.url, { net, domains: domainsOf(m.source), rssContent: m.content });
+      if (art.status === "ok") { best = { m, art }; break; }
+      if (art.status === "thin" && art.text.length >= MIN_USABLE_CHARS && (!best || art.text.length > best.art.text.length)) best = { m, art };
+    }
+    if (!best) { dropped.push({ id: c.id, title: c.lead.title, reason: "no_source_text" }); log.info(`no source text: ${c.lead.title}`); continue; }
+    out.push({ c, primary: best.m, art: best.art });
+  }
+  return { out, dropped };
+}
+
+// summary (RSS description) is an independent channel for the writer's entity cross-check; wire = a wire credit seen in it (counts as one source)
+const memberOut = (m) => ({ outlet: m.outlet, url: m.url, title: m.title, summary: (m.summary ?? "").slice(0, 600), tier: m.tier, published: iso(m.published), wire: detectWire(m.summary ?? "", m.outlet) });
+
+export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
+  const t0 = Date.now();
+  const { now, date } = args;
+  const sc = cfg.scoring;
+  const sources = cfg.sources.sources;
+  const enabled = sources.filter((s) => s.enabled);
+  const domainsOf = (id) => sources.find((s) => s.id === id)?.domains ?? null;
+  const run_id = `${date}-${randomBytes(3).toString("hex")}`;
+  mkdirSync(paths.outDir, { recursive: true });
+
+  const feedResults = await loadAll(enabled, { now, maxAgeMs: sc.backfill_days * 24 * H, net, baseDir: fixturesDir });
+  const feeds = feedResults.map(({ items, ...r }) => r);
+  const working = (r) => feedResults.filter((f) => f.ok && f.region === r).length;
+  const min = cfg.sources.min_working_per_region;
+  const runLog = { run_id, date, now: iso(now), feeds, disabled_feeds: sources.filter((s) => !s.enabled).map((s) => ({ id: s.id, reason: s.reason })), working: { global: working("global"), ph: working("ph") } };
+  for (const f of feeds) if (!f.ok) log.warn(`feed failed: ${f.id}: ${f.error}`);
+  if (working("global") < min || working("ph") < min) {
+    writeJson(join(paths.outDir, "run.log.json"), { ...runLog, error: "feeds_below_min" });
+    throw new ExitError(EXIT.FEEDS_BELOW_MIN, `too few working feeds (global ${working("global")}, ph ${working("ph")}, need ${min} each)`);
+  }
+
+  const stop = new Set(cfg.stoplist.stop);
+  const seen = new Map();
+  for (const r of feedResults) for (const it of r.items) { const k = `${it.source}|${it.url}`; if (!seen.has(k)) seen.set(k, enrich(it, stop)); }
+  const items = [...seen.values()];
+
+  // ledger: drafted/published within 30 days block a story; --force lets this date's own drafted rows through
+  const ledgerRows = seenRows(readLedger(paths.ledger, log), date, { excludeDate: args.force ? date : null });
+  const ledgerItems = ledgerRows.map((r) => ledgerItem(r, stop));
+
+  const run = (windowMs) => buildCandidates(items, { now, windowMs, cfg, ledgerItems });
+  let windowMs = sc.window_hours * H;
+  let res = run(windowMs), backfilled = false;
+  if (res.clusters.filter((c) => c.region === "global").length < sc.min_global_for_no_backfill) {
+    windowMs = sc.backfill_days * 24 * H; backfilled = true;
+    log.warn(`backfill: <${sc.min_global_for_no_backfill} global candidates in ${sc.window_hours}h, widened to ${sc.backfill_days} days`);
+    res = run(windowMs);
+  }
+
+  const per = sc.shortlist_per_region, want = per + sc.reserves_per_region;
+  const byRegion = (r) => res.clusters.filter((c) => c.region === r);
+  const [g, p] = await Promise.all(["global", "ph"].map((r) => shortlistRegion(byRegion(r), { want, maxFetch: sc.max_fetch_per_region, net, log, domainsOf })));
+
+  const toStory = ({ c, primary, art }) => {
+    const text = makeWindow(art.text);
+    return {
+      id: c.id, region: c.region, score: c.score, breakdown: c.breakdown, actionable: c.actionable,
+      tier: c.tier, newest: c.newest, topic: c.topic, single_source: new Set(c.members.filter((m) => m.tier < 3).map((m) => m.outlet)).size < 2,
+      primary: { outlet: primary.outlet, url: primary.url, title: primary.title, summary: (primary.summary ?? "").slice(0, 600), tier: primary.tier, published: iso(primary.published), via: art.via ?? null },
+      fetched_at: new Date().toISOString(),
+      members: c.members.map(memberOut),
+      text_status: art.status, window_text: text,
+      ledger: { canonical_urls: [...new Set(c.members.map((m) => m.canon).filter(Boolean))], title_norm: titleNorm(primary.title), entities: [...new Set(c.members.flatMap((m) => [...m.ents]))].slice(0, 30), numbers: [...new Set(c.members.flatMap((m) => [...m.nums]))].slice(0, 20), outlets: [...new Set(c.members.map((m) => m.outlet))] },
+    };
+  };
+  const shortlist = [], reserves = [];
+  for (const side of [g.out, p.out]) side.forEach((x, i) => (i < per ? shortlist : reserves).push(toStory(x)));
+
+  const chosen = new Set([...shortlist, ...reserves].map((s) => s.id));
+  const noText = new Set([...g.dropped, ...p.dropped].map((d) => d.id));
+  const candidates = res.all.sort(rankCmp).map((c) => ({
+    id: c.id, region: c.region, score: c.score, breakdown: c.breakdown, title: c.lead.title,
+    members: c.members.map((m) => ({ outlet: m.outlet, tier: m.tier, url: m.url, title: m.title })),
+    status: shortlist.some((s) => s.id === c.id) ? "shortlist" : chosen.has(c.id) ? "reserve" : noText.has(c.id) ? "no_source_text" : c.drop ? c.drop : c.score < sc.min_score ? "below_floor" : "unfetched",
+  }));
+
+  const text_status = { ok: 0, thin: 0 };
+  for (const s of [...shortlist, ...reserves]) text_status[s.text_status]++;
+  const gatherOut = { run_id, date, now: iso(now), window: { hours: Math.round(windowMs / H), backfilled }, shortlist, reserves };
+  writeJson(join(paths.outDir, "gather.json"), gatherOut);
+  writeJson(join(paths.outDir, "candidates.json"), candidates);
+  const summary = {
+    items_in_window_or_backfill: items.length, fresh: res.fresh, passed_gate: res.passed, clusters: res.all.length + res.drops.ledger + res.drops.tier3_only, drops: res.drops, gate_drop_samples: res.samples,
+    candidates: { global: byRegion("global").length, ph: byRegion("ph").length }, shortlist: shortlist.length, reserves: reserves.length,
+    article_fetch: { ...text_status, no_source_text: g.dropped.length + p.dropped.length },
+    backfilled, ms: Date.now() - t0,
+  };
+  writeJson(join(paths.outDir, "run.log.json"), { ...runLog, gather: summary, warnings: log.warnings });
+  return { gather: gatherOut, summary, feeds };
+}
