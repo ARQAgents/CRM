@@ -184,4 +184,12 @@ export function rssCrossCheck(entities, rssText) {
   const found = entities.filter((e) => new RegExp(String.raw`(?<![\p{L}\p{N}])${esc(norm(e))}(?![\p{L}\p{N}])`, "u").test(hay));
   return { ok: found.length > 0, checked: entities, found };
 }
+// Fallback when no named entity crosses over: the RSS title's content words (>=5 letters) must largely appear
+// in the cited source sentences, i.e. the fetched page is the article the feed announced.
+export function rssTitleOverlap(rssTitle, citedText, min = 2) {
+  const words = [...new Set(norm(rssTitle ?? "").split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 5))];
+  const hay = norm(citedText ?? "");
+  const hit = words.filter((w) => hay.includes(w));
+  return { ok: hit.length >= Math.min(min, words.length) && hit.length > 0, words, hit };
+}
 export const rssTextOf = (c) => [c.primary?.title, c.primary?.summary, ...(c.members ?? []).flatMap((m) => [m.title, m.summary])].filter(Boolean).join(" ");

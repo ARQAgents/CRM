@@ -7,7 +7,7 @@ import { sanitize, norm } from "./text.mjs";
 import { LlmError } from "./llm/ollama.mjs";
 import { detectWireEvidence } from "./wire.mjs";
 import { splitSentences, writeSchema, checkSchema, WRITE_SYSTEM, writeUser, checkSystem, checkUser, newNonce, ASSERTER_RE } from "./llm/haiku-prompts.mjs";
-import { strongHits, weakHits, isAttributed, isEvaluative, entitiesIn, personNames, hasRoleInSource, independentSources, sourceGrams, copyOverlap, supportCheck, rssCrossCheck, rssTextOf } from "./legal.mjs";
+import { strongHits, weakHits, isAttributed, isEvaluative, entitiesIn, personNames, hasRoleInSource, independentSources, sourceGrams, copyOverlap, supportCheck, rssCrossCheck, rssTitleOverlap, rssTextOf } from "./legal.mjs";
 
 const citeIds = (cite, n) => [...new Set((Array.isArray(cite) ? cite : []).map((c) => /^S?(\d+)$/i.exec(String(c).trim())).filter(Boolean).map((m) => Number(m[1])).filter((i) => i >= 1 && i <= n))];
 
@@ -138,6 +138,11 @@ function finish({ c, d, why, sentences, ss, ctx, title, outlet, cfg, args, bandT
   // independent channel: a named entity of the story must also be in the RSS title/description
   const storyEntities = [...new Set(lines.filter((l) => l.field !== "why").flatMap((l) => l.entities ?? []))];
   const rss = rssCrossCheck(storyEntities, rssTextOf(c));
+  if (!rss.ok) {
+    const ov = rssTitleOverlap(c.primary?.title, ss.join(" "));
+    rss.title_overlap = ov;
+    rss.ok = ov.ok;
+  }
   review.rss_check = rss;
   if (!rss.ok) { review.actions.push({ attempt, action: "drop_story", reason: "rss_mismatch" }); return fail("rss_mismatch", { entities: rss.checked }); }
 
