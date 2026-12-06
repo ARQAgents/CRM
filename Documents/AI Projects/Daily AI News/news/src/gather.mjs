@@ -19,7 +19,7 @@ export function writeJson(path, obj) { writeFileSync(path, JSON.stringify(obj, n
 // Items -> scored, ledger-filtered clusters for one freshness window.
 export function buildCandidates(items, { now, windowMs, cfg, ledgerItems }) {
   const stop = new Set(cfg.stoplist.stop);
-  const drops = { gate: 0, ledger: 0, tier3_only: 0, below_floor: 0 };
+  const drops = { gate: 0, ledger: 0, tier3_only: 0, below_floor: 0, no_relevance: 0 };
   const samples = [];
   const fresh = items.filter((i) => i.published >= now - windowMs);
   const passed = [];
@@ -35,13 +35,16 @@ export function buildCandidates(items, { now, windowMs, cfg, ledgerItems }) {
     if (!real.length) { drops.tier3_only++; continue; }
     const region = real.some((m) => m.region === "ph") ? "ph" : "global";
     const s = scoreCluster(members, { now, windowMs, scoring: cfg.scoring, topics: cfg.topics, region });
+    if (s.breakdown.relevance < (cfg.scoring.min_relevance ?? 1)) s.drop = "no_business_relevance";
     const lead = [...real].sort((a, b) => a.tier - b.tier || b.published - a.published)[0];
     const titleEnts = [...entities(stripOutlet(lead.title), stop)];
     clusters.push({ region, members, lead, ...s, tier: Math.min(...members.map((m) => m.tier)), newest: Math.max(...members.map((m) => m.published)), topic: titleEnts[0] ?? null });
   }
   for (const c of clusters) c.id = sha(c.lead.canon ?? c.lead.url);
-  const kept = clusters.filter((c) => c.score >= cfg.scoring.min_score);
-  drops.below_floor = clusters.length - kept.length;
+  const noRel = clusters.filter((c) => c.drop);
+  const kept = clusters.filter((c) => !c.drop && c.score >= cfg.scoring.min_score);
+  drops.no_relevance = noRel.length;
+  drops.below_floor = clusters.length - kept.length - noRel.length;
   return { clusters: kept.sort(rankCmp), all: clusters, drops, samples, fresh: fresh.length, passed: passed.length };
 }
 
@@ -129,7 +132,7 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
   const candidates = res.all.sort(rankCmp).map((c) => ({
     id: c.id, region: c.region, score: c.score, breakdown: c.breakdown, title: c.lead.title,
     members: c.members.map((m) => ({ outlet: m.outlet, tier: m.tier, url: m.url, title: m.title })),
-    status: shortlist.some((s) => s.id === c.id) ? "shortlist" : chosen.has(c.id) ? "reserve" : noText.has(c.id) ? "no_source_text" : c.score < sc.min_score ? "below_floor" : "unfetched",
+    status: shortlist.some((s) => s.id === c.id) ? "shortlist" : chosen.has(c.id) ? "reserve" : noText.has(c.id) ? "no_source_text" : c.drop ? c.drop : c.score < sc.min_score ? "below_floor" : "unfetched",
   }));
 
   const text_status = { ok: 0, thin: 0 };

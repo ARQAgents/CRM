@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { extractMessages, writeMessages, repairWhyMessages } from "./llm/prompts.mjs";
 import { EXTRACT_SCHEMA, WHY_SCHEMA, writeSchema, normalizeExtract, normalizeWrite } from "./llm/schemas.mjs";
 import { LlmError } from "./llm/ollama.mjs";
-import { buildContext, verifyStory, feedback, checkQuote, quotePieces, looseNorm, LIMITS, figureFromQuote } from "./verify.mjs";
+import { buildContext, verifyStory, feedback, checkQuote, quotePieces, looseNorm, LIMITS, figureFromQuote, fixTag } from "./verify.mjs";
 import { sanitize } from "./text.mjs";
 import { banViolations } from "./bans.mjs";
 import { pickEpisode } from "./select.mjs";
@@ -55,9 +55,9 @@ async function processStory(c, { llm, cfg, args, log, bandTarget }) {
   for (let attempt = 1; ; attempt++) {
     let s, hard, soft;
     try {
-      const m = writeMessages({ outlet, region: c.region, lang: args.lang, band: { lo, hi, target: bandTarget }, quotes: kept.map((k) => k.quote), tags, notes });
+      const m = writeMessages({ outlet, region: c.region, lang: args.lang, band: { lo, hi, target: bandTarget }, quotes: kept.map((k) => k.quote), tags, tagInfo: cfg.templates.tag_info, notes });
       const n = normalizeWrite(await llm.chatJson({ ...m, schema, temperature: t.write }));
-      s = { tag: sanitize(n.tag), headline: sanitize(n.headline), script: sanitize(n.script), why: sanitize(n.why) };
+      s = { tag: fixTag(sanitize(n.tag), `${title}. ${kept.map((k) => k.quote).join(" ")}`, cfg.templates.tag_info), headline: sanitize(n.headline), script: sanitize(n.script), why: sanitize(n.why) };
       ({ hard, soft } = verifyStory(s, ctx, { target: bandTarget, tags }));
       // only `why` too long: one cheap call that rewrites just `why`
       if (hard.length && hard.every((v) => v.field === "why" && v.type === "length")) {
@@ -70,6 +70,7 @@ async function processStory(c, { llm, cfg, args, log, bandTarget }) {
       if (soft.length) log.warn(`story ${c.id}: accepted outside word band (${soft[0].token})`);
       const figQuote = ex.figure_claim != null ? (keptIdx.get(ex.figure_claim) ?? []).map((i) => kept[i].quote).find((q) => figureFromQuote(q)) : null;
       const figure = figQuote ? figureFromQuote(figQuote) : null;
+      if (ex.figure_claim != null && !figure) log.warn(`story ${c.id}: figure omitted (no clean label)`);
       const others = [...new Set(c.members.filter((m) => m.tier < 3 && m.outlet !== outlet).map((m) => m.outlet))];
       return { ok: true, story: { id: c.id, region: c.region, ...s, ...(figure ? { figure } : {}), sources: [outlet, ...others].slice(0, 2), actionable: ex.actionable, claims: kept.map((k) => k.quote), regenerated: attempt > 1 } };
     }

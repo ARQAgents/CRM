@@ -14,6 +14,194 @@
     "MEDIA & CREATORS",
     "BUSINESS NEWS"
   ],
+  "tag_info": {
+    "AI TOOLS": {
+      "def": "New AI apps, assistants, chatbots and products a business can use",
+      "keywords": [
+        "chatbot",
+        "assistant",
+        "copilot",
+        "app",
+        "plugin",
+        "tool",
+        "tools",
+        "feature",
+        "launches"
+      ]
+    },
+    "MODELS & RESEARCH": {
+      "def": "New AI models, benchmarks and research results",
+      "keywords": [
+        "model",
+        "models",
+        "research",
+        "researchers",
+        "paper",
+        "benchmark",
+        "gpt",
+        "claude",
+        "gemini",
+        "llama",
+        "training"
+      ]
+    },
+    "REGULATION": {
+      "def": "Laws, rules, court cases and government policy about AI or tech",
+      "keywords": [
+        "law",
+        "laws",
+        "regulation",
+        "regulator",
+        "regulators",
+        "bill",
+        "congress",
+        "senate",
+        "court",
+        "policy",
+        "lawsuit",
+        "compliance",
+        "ban",
+        "testimony"
+      ]
+    },
+    "POWER & DATA CENTERS": {
+      "def": "Electricity, cloud infrastructure and data center buildouts",
+      "keywords": [
+        "power",
+        "electricity",
+        "energy",
+        "data center",
+        "data centers",
+        "datacenter",
+        "cloud",
+        "grid",
+        "megawatts",
+        "gigawatts",
+        "cooling"
+      ]
+    },
+    "JOBS & SKILLS": {
+      "def": "Hiring, layoffs, workers and skills affected by AI",
+      "keywords": [
+        "jobs",
+        "job",
+        "workers",
+        "hiring",
+        "layoffs",
+        "layoff",
+        "employees",
+        "workforce",
+        "skills",
+        "careers"
+      ]
+    },
+    "SECURITY": {
+      "def": "Hacks, vulnerabilities, cryptography, privacy, scams and fraud",
+      "keywords": [
+        "security",
+        "vulnerability",
+        "vulnerabilities",
+        "cryptography",
+        "encryption",
+        "hack",
+        "hackers",
+        "breach",
+        "privacy",
+        "scam",
+        "scams",
+        "fraud",
+        "attack",
+        "attacks",
+        "malware",
+        "threat",
+        "weaknesses"
+      ]
+    },
+    "CHIPS & COMPUTE": {
+      "def": "Chips, GPUs and computing hardware",
+      "keywords": [
+        "chip",
+        "chips",
+        "gpu",
+        "gpus",
+        "nvidia",
+        "semiconductor",
+        "semiconductors",
+        "compute",
+        "tsmc",
+        "processor"
+      ]
+    },
+    "PAYMENTS": {
+      "def": "Payments, banking and fintech",
+      "keywords": [
+        "payment",
+        "payments",
+        "bank",
+        "banks",
+        "banking",
+        "fintech",
+        "gcash",
+        "maya",
+        "wallet",
+        "card",
+        "cards"
+      ]
+    },
+    "TELCO": {
+      "def": "Telecom, mobile networks and internet service",
+      "keywords": [
+        "telco",
+        "telecom",
+        "telecoms",
+        "mobile network",
+        "5g",
+        "broadband",
+        "globe",
+        "smart",
+        "pldt",
+        "internet service"
+      ]
+    },
+    "FUNDING & DEALS": {
+      "def": "Funding rounds, acquisitions, valuations and partnerships",
+      "keywords": [
+        "funding",
+        "raises",
+        "raised",
+        "acquisition",
+        "acquires",
+        "acquired",
+        "valuation",
+        "investment",
+        "invests",
+        "investors",
+        "deal",
+        "partnership",
+        "merger"
+      ]
+    },
+    "MEDIA & CREATORS": {
+      "def": "Content, creators, media, copyright and social platforms",
+      "keywords": [
+        "creators",
+        "creator",
+        "copyright",
+        "media",
+        "video",
+        "music",
+        "publishers",
+        "youtube",
+        "tiktok",
+        "artists",
+        "content"
+      ]
+    },
+    "BUSINESS NEWS": {
+      "def": "General business news that fits no other tag",
+      "keywords": []
+    }
+  },
   "taglish": {
     "weekdays": [
       "Linggo",

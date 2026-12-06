@@ -16,6 +16,10 @@ import { readLedger, seenRows, markDate } from "../src/ledger.mjs";
 import { assemble } from "../src/assemble.mjs";
 import { validateEpisode } from "../../video/validate.mjs";
 import { passesGate } from "../src/score.mjs";
+import { buildCandidates } from "../src/gather.mjs";
+import { loadConfig } from "../src/config.mjs";
+import { fixTag } from "../src/verify.mjs";
+import { writeMessages } from "../src/llm/prompts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIX = join(HERE, "fixtures");
@@ -104,7 +108,8 @@ test("claims: substring check, injection denylist, length", () => {
 
 test("figure comes from the quote, compact, with a noun-phrase label", () => {
   assert.deepEqual(figureFromQuote("Nvidia announced a $5 billion fund to build data centers."), { value: "$5B", label: "fund to build data centers" });
-  assert.deepEqual(figureFromQuote("Revenue rose 50 percent in the quarter."), { value: "50%", label: "in the quarter" });
+  assert.equal(figureFromQuote("Revenue rose 50 percent in the quarter."), null); // label would start with a preposition
+  assert.equal(figureFromQuote("He said 'I do not recall' 138 times and, later, left."), null); // "times and"
   assert.equal(figureFromQuote("The project is worth P40 billion and is expected to create jobs."), null); // label would start with "and"
   assert.equal(figureFromQuote("No numbers here at all."), null);
   assert.equal(figureFromQuote("It happened in 2026 to everyone."), null);
@@ -273,4 +278,46 @@ test("the renderer sample episodes still validate through the shared validator",
 test("misc helpers", () => {
   assert.equal(countWords("Isa dalawa, tatlo-apat"), 3);
   assert.equal(jaccard(tokens("aa bb cc dd", new Set()), tokens("aa bb cc ee", new Set())), 0.6);
+});
+
+const crypto3 = [
+  item({ outlet: "A", title: "OpenAI and Anthropic found 'weaknesses' in internet cryptography", url: "https://a.test/c1", published: Date.parse("2026-12-05T08:00:00Z") }),
+  item({ outlet: "B", title: "OpenAI and Anthropic say newfound cryptography vulnerabilities 'aren't an immediate threat'", url: "https://b.test/c2", published: Date.parse("2026-12-05T10:00:00Z") }),
+  item({ outlet: "C", title: "Joint statement from OpenAI and Anthropic on recent advances in cryptography", url: "https://c.test/c3", published: Date.parse("2026-12-05T12:00:00Z") }),
+];
+
+test("cluster: shared entities + shared topic word merge the cryptography stories", () => {
+  assert.deepEqual(cluster(crypto3).map((c) => c.length), [3]);
+});
+
+test("cluster: two OpenAI+Anthropic stories with no shared topic word stay separate; >48h apart too", () => {
+  const a = item({ title: "OpenAI and Anthropic cut API prices again", url: "https://a.test/p1" });
+  const b = item({ title: "OpenAI and Anthropic hire safety researchers", url: "https://b.test/p2" });
+  assert.equal(cluster([a, b]).length, 2);
+  const late = { ...crypto3[0], published: crypto3[1].published - 50 * 3600e3 };
+  assert.equal(cluster([late, crypto3[1]]).length, 2);
+});
+
+test("relevance gate: zero business relevance is dropped regardless of score", () => {
+  const cfg = loadConfig();
+  const now = Date.parse("2026-12-05T12:00:00Z");
+  const mk = (title, url) => item({ outlet: "TechCrunch", tier: 1, title, url, summary: "", published: now - 3600e3 });
+  const items = [mk("Jensen Huang says 'I do not recall' 138 times in testimony", "https://t.test/1"), mk("Acme launches AI tool with new pricing for small business", "https://t.test/2")];
+  const r = buildCandidates(items, { now, windowMs: 30 * 3600e3, cfg, ledgerItems: [] });
+  assert.equal(r.clusters.length, 1);
+  assert.equal(r.drops.no_relevance, 1);
+  assert.equal(r.all.find((c) => c.drop)?.drop, "no_business_relevance");
+});
+
+test("fixTag: keeps a supported tag, replaces an unsupported one by keyword match", () => {
+  const info = loadConfig().templates.tag_info;
+  assert.equal(fixTag("AI TOOLS", "OpenAI and Anthropic found weaknesses in internet cryptography", info), "SECURITY");
+  assert.equal(fixTag("AI TOOLS", "Acme releases a new chatbot", info), "AI TOOLS");
+  assert.equal(fixTag("AI TOOLS", "Something unrelated happened", info), "AI TOOLS");
+});
+
+test("write prompt defines every tag", () => {
+  const c = loadConfig().templates;
+  const m = writeMessages({ outlet: "O", region: "global", lang: "en", band: { lo: 1, hi: 2, target: 1 }, quotes: ["q"], tags: c.tags, tagInfo: c.tag_info });
+  for (const t of c.tags) assert.match(m.user, new RegExp(`- ${t.replace("&", "\&")}: .+`));
 });

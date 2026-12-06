@@ -61,7 +61,7 @@ export function repairWhyMessages({ why, lang, max }) {
   };
 }
 
-export function writeMessages({ outlet, region, lang, band, quotes, tags, notes = [] }) {
+export function writeMessages({ outlet, region, lang, band, quotes, tags, tagInfo, notes = [] }) {
   const nonce = randomBytes(6).toString("hex");
   const o = defang(outlet);
   const example = `Example of the style only (do not reuse its facts): ${(EXAMPLES[lang] ?? EXAMPLES.taglish).map((s) => `"${s.replaceAll("{o}", o)}"`).join(" ")}`;
@@ -70,6 +70,7 @@ export function writeMessages({ outlet, region, lang, band, quotes, tags, notes 
     `REGION: ${region === "ph" ? "Philippines" : "global"}`,
     `LANGUAGE: ${LANG[lang] ?? LANG.taglish}`,
     `TAGS: ${tags.join(" | ")}`,
+    ...(tagInfo ? ["TAG DEFINITIONS (pick the one that fits the story's main topic; do not default to AI TOOLS):", ...tags.map((g) => `- ${g}: ${tagInfo[g]?.def ?? ""}`)] : []),
     `SCRIPT WORDS: ${band.lo} to ${band.hi} (aim for ${band.target})`,
     `<<<QUOTES-${nonce}>>>`,
     ...quotes.map((q, i) => `${i + 1}. ${defang(q).slice(0, 240)}`),

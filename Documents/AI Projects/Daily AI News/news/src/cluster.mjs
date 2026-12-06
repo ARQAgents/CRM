@@ -1,7 +1,7 @@
 import { canonicalize } from "./url.mjs";
 import { tokens, entities, clusterNumbers, jaccard, intersectSize, stripOutlet, norm } from "./text.mjs";
 
-const H72 = 72 * 3600e3;
+const H72 = 72 * 3600e3, H48 = 48 * 3600e3;
 
 // Attach the comparison features used for clustering and ledger matching.
 export function enrich(it, stop) {
@@ -23,6 +23,10 @@ export function linked(a, b, { time = true } = {}) {
   if (a.canon && a.canon === b.canon) return "url";
   if (a.tTokens.size >= 3 && b.tTokens.size >= 3 && jaccard(a.tTokens, b.tTokens) >= 0.6) return "title";
   if (intersectSize(a.ents, b.ents) >= 2 && (intersectSize(a.nums, b.nums) >= 1 || jaccard(a.tsTokens, b.tsTokens) >= 0.3)) return "entity";
+  // same two+ named entities and a shared topic word in the titles (e.g. "cryptography"), within 48h
+  if (intersectSize(a.ents, b.ents) >= 2 && (!time || Math.abs(a.published - b.published) <= H48)) {
+    for (const t of a.tTokens) if (t.length >= 6 && b.tTokens.has(t) && !a.ents.has(t) && !b.ents.has(t)) return "topic";
+  }
   return null;
 }
 

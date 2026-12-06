@@ -1,5 +1,6 @@
 {
   "min_score": 20,
+  "min_relevance": 1,
   "weights": { "relevance": 35, "recency": 20, "corroboration": 20, "tier": 10, "concreteness": 10 },
   "tier_points": { "1": 10, "2": 6, "3": 2 },
   "corroboration_points": { "1": 0, "2": 12, "3": 20 },

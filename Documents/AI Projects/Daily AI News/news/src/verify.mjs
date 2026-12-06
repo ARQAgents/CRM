@@ -194,6 +194,25 @@ export function figureFromQuote(quote) {
   const after = n.slice(num.index + num.raw.length).split(/[,.;:()"!?]/)[0];
   // label = the words right after the number; if they do not form a noun phrase, show no figure rather than a bad caption
   const label = words(after).slice(0, 5);
-  if (label.length < 2 || NOT_A_LABEL.has(norm(label[0]))) return null;
+  if (!validFigureLabel(label)) return null;
   return { value, label: label.join(" ").slice(0, 40).trim() };
+}
+
+// Deterministic tag check: if the model's tag has no keyword in the source text but another tag does, use the best-matching one.
+export function fixTag(tag, text, tagInfo) {
+  if (!tagInfo || !tagInfo[tag]) return tag; // free-text tags stay invalid and are rejected by verifyStory
+  const t = norm(text);
+  const score = (k) => (tagInfo[k]?.keywords ?? []).filter((w) => new RegExp(String.raw`(?<![\p{L}\p{N}])${norm(w)}(?![\p{L}\p{N}])`, "u").test(t)).length;
+  if (score(tag) > 0) return tag;
+  let best = tag, bestN = 0;
+  for (const k of Object.keys(tagInfo)) { const n = score(k); if (n > bestN) { best = k; bestN = n; } }
+  return best;
+}
+
+const LABEL_EDGE = new Set(["the", "a", "an", "of", "in", "on", "at", "for", "from", "into", "than", "then", "so", "not", "also", "it", "its", "this", "these", "those", "their", "our", "your", "his", "her", "if", "when", "while", "after", "before", "about", "over", "up", "out"]);
+// A figure caption must be a short noun phrase: 2+ words, no function word at either end.
+export function validFigureLabel(words) {
+  const w = words.map((x) => norm(x));
+  if (w.length < 2 || w.some((x) => !/\p{L}{2,}/u.test(x) && !/\d/.test(x))) return false;
+  return ![w[0], w[w.length - 1]].some((e) => NOT_A_LABEL.has(e) || LABEL_EDGE.has(e));
 }
