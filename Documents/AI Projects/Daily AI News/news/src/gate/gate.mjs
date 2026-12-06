@@ -3,22 +3,26 @@ import { join } from "node:path";
 import { decide } from "./decide.mjs";
 import { newDay, transition, setStory, saveDay, loadDay, dayPath, isTerminal } from "./state.mjs";
 import { buildSchedule, manilaDate, addDays, isoManila, pht } from "./time.mjs";
-import { appendApproval, approvalsPath, verifyLog } from "./approvals.mjs";
+import { appendApproval, approvalsPath, verifyLog, readApprovals } from "./approvals.mjs";
 import { authorize } from "./tg.mjs";
-import { loadDraft, initialStories } from "./draft.mjs";
-import { cardA, evidenceB, keyboardB, cutMessage, keyboardC, droppedDigest } from "./cards.mjs";
+import { loadDraft, initialStories, DraftChanged } from "./draft.mjs";
+import { cardA, evidenceB, keyboardB, cutMessage, keyboardC, droppedDigest, storyHash } from "./cards.mjs";
 import { handleCallback, handleText, newNonce } from "./handlers.mjs";
 import { buildCut, writeCut, hashCutDir, sha256 } from "./subset.mjs";
 import { readNotes, stageInputs, editorDir } from "./editor.mjs";
 import { captionSha } from "./poster.mjs";
+import { clean, oneLine, redactErr } from "./text.mjs";
 import { readLedger, hasEpisodeRows, markStory, markDate } from "../ledger.mjs";
 
-export const GATE_VERSION = "0.1.0";
+export const GATE_VERSION = "0.2.0";
 const EMPTY_KB = { inline_keyboard: [] };
+const MIN = 60e3;
+const HOLD_LEAD = 2 * MIN; // /hold and /takedown stop being safe this close to the post time
+const OUTAGE_ALERT_EVERY = 5 * MIN;
 
 // The gate: one tick loop and one update handler, serialized through a single queue (single writer).
 // Every side effect follows intent -> effect -> result: the intent is saved first and checked externally after a restart.
-// deps: {cfg, root, outRoot, dataDir, approverId, tg, poster, runner, preflight, clock, templates, log}
+// Every phase change writes a line in the approver log. deps: {cfg, root, outRoot, dataDir, approverId, tg, poster, runner, preflight, clock, templates, log}
 export function createGate(deps) {
   const { cfg, root, outRoot, dataDir, approverId, tg, poster, runner, preflight, clock, templates, log = () => {} } = deps;
   const chatId = Number(approverId);
@@ -30,12 +34,56 @@ export function createGate(deps) {
   let lastName = null, chain = Promise.resolve();
   const queue = (fn) => { const r = chain.then(fn); chain = r.catch(() => {}); return r; };
   const save = (day) => { saveDay(P.day(day.date), day); return day; };
-  const audit = (date, rec) => appendApproval(P.approvals(date), { ...rec, now: clock(), approver: { id: Number(approverId), name: lastName }, gateVersion: GATE_VERSION });
+  // system = a line the gate wrote by itself (no approver attached)
+  const audit = (date, rec, system = false) => appendApproval(P.approvals(date), { ...rec, now: clock(), approver: system ? null : { id: Number(approverId), name: lastName }, gateVersion: GATE_VERSION });
   const say = (text, opts) => tg.send(chatId, text, opts);
-  const quiet = async (fn, what) => { try { return await fn(); } catch (e) { log({ evt: "error", what, msg: e.message }); return null; } };
+  const quiet = async (fn, what) => { try { return await fn(); } catch (e) { log({ evt: "error", what, msg: redactErr(e.message) }); return null; } };
+  const alert = (text) => quiet(() => say(`ALERT: ${text}`), "alert");
+  // One phase change: saved, then written to the approver log.
+  const go = (day, phase, patch = {}) => {
+    const next = save(transition(day, phase, clock(), patch));
+    audit(day.date, { event: "state", reason: oneLine(`${day.phase} -> ${phase}${patch.reason ? `: ${patch.reason}` : ""}`, 300), draft_episode_sha: day.draft?.episode_sha ?? null, cut_sha: day.cut?.cut_sha ?? null }, true);
+    return next;
+  };
 
-  const draftOf = (day) => { const d = loadDraft(P.out(day.date)); if (d.draftEpisodeSha !== day.draft.episode_sha) throw new Error("draft changed on disk since the cards were sent"); return d; };
+  // The draft on disk must still be exactly what the cards showed: episode, meta, sources.txt and every source archive.
+  const draftOf = (day) => {
+    const d = loadDraft(P.out(day.date));
+    const changed = (what) => { throw new DraftChanged(`${what} changed on disk since the cards were sent`); };
+    if (d.draftEpisodeSha !== day.draft.episode_sha) changed("episode.json");
+    if (d.metaSha !== day.draft.meta_sha) changed("episode.meta.json");
+    if (day.draft.sources_sha && d.sourcesSha !== day.draft.sources_sha) changed("sources.txt");
+    for (const s of day.stories) {
+      const sv = svOf(d, s.sid6);
+      if (!sv || sv.id !== s.id || sv.story_sha !== s.story_sha) changed(`story ${s.sid6}`);
+      if (sv.archive_sha !== s.archive_sha) changed(`the source archive of ${s.sid6}`);
+    }
+    return d;
+  };
   const svOf = (draft, sid) => draft.svs.find((s) => s.sid6 === sid);
+
+  // What gets posted must survive normalisation unchanged: shown == hashed == posted.
+  function assertPostedClean(files) {
+    for (const [name, text] of Object.entries(files)) if (clean(text) !== text) throw new DraftChanged(`the text to be posted (${name}) contains characters that normalisation changes`);
+  }
+  // The cut on disk must hold exactly the stories that were approved, with exactly the approved text, and the approver log must
+  // carry a matching approve line for each (checked against the draft re-read from disk, not against the cut's own meta).
+  function assertCutMatchesApprovals(day, draft) {
+    const cutEp = JSON.parse(readFileSync(join(P.cut(day.date), "episode.json"), "utf8"));
+    const ids = day.cut.approved_ids;
+    if (cutEp.stories.length !== ids.length) throw new Error("the cut does not hold exactly the approved stories");
+    const rows = readApprovals(P.approvals(day.date));
+    const seen = new Set();
+    for (const cs of cutEp.stories) {
+      const sv = draft.svs.find((x) => x.ep.headline === cs.headline);
+      const st = sv && day.stories.find((x) => x.id === sv.id);
+      if (!st || st.status !== "APPROVED" || !ids.includes(st.id) || seen.has(st.id)) throw new Error(`cut story "${oneLine(cs.headline, 60)}" is not an approved story`);
+      seen.add(st.id);
+      if (storyHash(cs) !== st.story_sha) throw new Error(`story ${st.sid6} in the cut is not the text that was approved`);
+      const last = rows.filter((r) => r.story_id === st.id && ["approve", "reject", "undo"].includes(r.event)).at(-1);
+      if (last?.event !== "approve" || last.text_sha256 !== st.story_sha) throw new Error(`the approver log has no matching approval for story ${st.sid6}`);
+    }
+  }
 
   // ---------- facts probed from outside, fed to the pure decide() ----------
   async function probe(day) {
@@ -60,29 +108,47 @@ export function createGate(deps) {
     for (const date of [addDays(today, -1), today]) await advance(date);
   });
 
+  const failures = new Map();
   async function advance(date) {
     for (let i = 0; i < 16; i++) {
       let day = loadDay(P.day(date));
-      if (day?.corrupt) { if (!gateCorruptSeen.has(date)) { gateCorruptSeen.add(date); log({ evt: "corrupt_state", date }); await quiet(() => say(`ALERT: state file for ${date} is corrupt (and its backup). The gate will do nothing for that day. Fix or delete ${P.day(date)}.`), "alert"); } return; }
+      if (day?.corrupt) { if (!gateCorruptSeen.has(date)) { gateCorruptSeen.add(date); log({ evt: "corrupt_state", date }); await alert(`state file for ${date} is corrupt (and its backup). The gate will do nothing for that day. Fix or delete ${P.day(date)}.`); } return; }
       if (!day && date !== manilaDate(clock())) return;
       let facts = {};
       if (day) ({ day, f: facts } = await probe(day));
       const action = decide(day, clock(), cfg, { ...facts });
       if (action.do === "noop") return;
-      const progressed = await run(action, day, date).catch((e) => { log({ evt: "action_failed", action: action.do, date, msg: e.message }); return false; });
+      const key = `${date}:${action.do}`;
+      const progressed = await run(action, day, date).then((r) => { failures.delete(key); return r; }).catch(async (e) => {
+        log({ evt: "action_failed", action: action.do, date, msg: redactErr(e.message) });
+        if (e instanceof DraftChanged) { await quiet(() => invalidate(day, e.message), "invalidate"); return true; }
+        const n = (failures.get(key) ?? 0) + 1; failures.set(key, n);
+        if (n === 3 || n % 40 === 0) await alert(`step "${action.do}" for ${date} has failed ${n} times in a row: ${redactErr(e.message)}`);
+        return false;
+      });
       if (!progressed) return;
     }
   }
   const gateCorruptSeen = new Set();
 
+  // The draft stopped being the approved draft: close the day safely and say so.
+  async function invalidate(day, why) {
+    const reason = `draft invalid: ${why}`;
+    if (["DRAFTED", "AWAITING_APPROVAL", "CUT_PROPOSED"].includes(day.phase)) await expire(day, reason, go);
+    else if (["CUT_APPROVED", "RENDERING"].includes(day.phase)) { if (day.render?.pid != null) runner.kill(day.render.pid); go(day, "RENDER_FAILED", { reason }); }
+    else if (day.phase === "RENDERED") { audit(day.date, { event: "publish_failed", reason, cut_sha: day.cut?.cut_sha }); go(day, "PUBLISH_FAILED", { reason }); }
+    else throw new Error(`cannot invalidate a day in ${day.phase}: ${why}`);
+    await alert(`${reason}. The day is closed and nothing will be posted from it.`);
+  }
+
   // Each action returns true when it changed persisted state (so the loop asks decide() again), false to wait for the next tick.
   async function run(a, day, date) {
     const now = clock();
-    const to = (d, phase, patch = {}) => save(transition(d, phase, now, patch));
+    const to = go;
     switch (a.do) {
       case "create_day": save(newDay({ date, channel: cfg.channel, lang: cfg.lang })); return true;
       case "create_skip": to(newDay({ date, channel: cfg.channel, lang: cfg.lang }), a.to, { reason: a.reason }); return true;
-      case "fail": to(day, a.to, { reason: a.reason }); if (a.to === "PUBLISH_FAILED") audit(date, { event: "publish_failed", reason: a.reason, cut_sha: day.cut?.cut_sha }); return true;
+      case "fail": to(day, a.to, { reason: a.reason }); if (a.to === "PUBLISH_FAILED") audit(date, { event: "publish_failed", reason: a.reason, cut_sha: day.cut?.cut_sha }, true); return true;
       case "preflight": {
         const r = await preflight({ date });
         const d = { ...day, preflight: { ok: r.ok, at: now, detail: r.detail ?? null } };
@@ -112,8 +178,11 @@ export function createGate(deps) {
         return true;
       }
       case "red_wait_lapse": {
+        const s0 = day.stories.find((x) => x.sid6 === a.sid);
         const d = setStory(day, a.sid, "PENDING", { nonce: newNonce(), red_wait: null });
-        save(d); await refreshCard(d, a.sid);
+        save(d);
+        audit(date, { event: "red_wait_lapse", story_id: s0.id, text_sha256: s0.story_sha, archive_sha256: s0.archive_sha, draft_episode_sha: day.draft?.episode_sha, reason: "red confirmation window lapsed" }, true);
+        await refreshCard(d, a.sid);
         await quiet(() => say(`The red confirmation window for ${a.sid} expired. Tap "Approve (type to confirm)" to start again, or Reject.`), "red lapse notice");
         return true;
       }
@@ -127,6 +196,12 @@ export function createGate(deps) {
       case "mark_rendered": to(day, "RENDERED"); return true;
       case "schedule_publish": return schedulePublish(day, to);
       case "recheck_post": return recheckPost(day, to);
+      case "recheck_skipped": {
+        save({ ...day, publish: { ...day.publish, recheck_at: now, recheck_skipped: true } });
+        audit(date, { event: "state", reason: "06:55 re-check skipped (the gate was not running in that window)" }, true);
+        await alert(`the 06:55 re-check of the scheduled post was skipped (the gate was not running then). Check the post on the Facebook Page or in the poster.`);
+        return true;
+      }
       case "poll_post": return pollPost(day, to);
       case "finalize": return finalize(day);
     }
@@ -139,7 +214,7 @@ export function createGate(deps) {
       draft = loadDraft(P.out(day.date));
       if (draft.episode.lang !== cfg.lang) throw new Error(`episode lang ${draft.episode.lang}, gate wants ${cfg.lang}`);
     } catch (e) { to(day, "SKIPPED_PIPELINE", { reason: `draft unreadable: ${e.message}` }); return true; }
-    const d = { ...day, run_id: draft.meta.run_id, draft: { episode_sha: draft.draftEpisodeSha, meta_sha: draft.metaSha }, stories: initialStories(draft) };
+    const d = { ...day, run_id: draft.meta.run_id, draft: { episode_sha: draft.draftEpisodeSha, meta_sha: draft.metaSha, sources_sha: draft.sourcesSha }, stories: initialStories(draft) };
     if (cfg.editor.enabled) stageInputs(P.out(day.date), editorDir(root, day.date));
     to(d, "DRAFTED");
     return true;
@@ -152,7 +227,7 @@ export function createGate(deps) {
     if (cfg.editor.enabled) { const r = readNotes(editorDir(root, d.date), { episodeSha: draft.draftEpisodeSha, storyIds: draft.svs.map((s) => s.id) }); if (r.status === "ok") notes = r; d = { ...d, editor: { ...d.editor, status: r.status, notes_sha: r.sha ?? null } }; }
     if (!d.tg.request_sent_at) {
       d = save({ ...d, tg: { ...d.tg, request_sent_at: clock() } });
-      audit(d.date, { event: "request_sent", draft_episode_sha: d.draft.episode_sha, editor_notes_sha256: d.editor.notes_sha ?? null });
+      audit(d.date, { event: "request_sent", draft_episode_sha: d.draft.episode_sha, editor_notes_sha256: d.editor.notes_sha ?? null }, true);
     }
     for (const [i, sv] of draft.svs.entries()) {
       let s = d.stories[i];
@@ -160,7 +235,7 @@ export function createGate(deps) {
         const r = await say(cardA(sv, { index: i + 1, total: draft.svs.length, editor: notes?.byStory.get(sv.id) ?? null }));
         s = { ...s, card_msg_ids: { ...s.card_msg_ids, a: r.ids } };
         d = save({ ...d, stories: d.stories.map((x, k) => (k === i ? s : x)) });
-        audit(d.date, { event: "card_sent", story_id: s.id, text_sha256: s.story_sha, archive_sha256: s.archive_sha, draft_episode_sha: d.draft.episode_sha, message_id: r.last });
+        audit(d.date, { event: "card_sent", story_id: s.id, text_sha256: s.story_sha, archive_sha256: s.archive_sha, draft_episode_sha: d.draft.episode_sha, message_id: r.last }, true);
       }
       if (s.card_msg_ids.b == null) {
         const r = await say(evidenceB(sv), { markup: keyboardB(sv, s) });
@@ -184,10 +259,10 @@ export function createGate(deps) {
   async function expire(day, reason, to) {
     let d = day;
     const closed = [];
-    for (const s of d.stories) if (s.status === "PENDING" || s.status === "RED_CONFIRM_WAIT") { d = setStory(d, s.sid6, "REJECTED_TIMEOUT", { red_wait: null }); closed.push(s); audit(d.date, { event: "timeout", story_id: s.id, text_sha256: s.story_sha, archive_sha256: s.archive_sha, draft_episode_sha: d.draft?.episode_sha, reason }); }
-    audit(d.date, { event: "expired", reason, draft_episode_sha: d.draft?.episode_sha });
+    for (const s of d.stories) if (s.status === "PENDING" || s.status === "RED_CONFIRM_WAIT") { d = setStory(d, s.sid6, "REJECTED_TIMEOUT", { red_wait: null }); closed.push(s); audit(d.date, { event: "timeout", story_id: s.id, text_sha256: s.story_sha, archive_sha256: s.archive_sha, draft_episode_sha: d.draft?.episode_sha, reason }, true); }
+    audit(d.date, { event: "expired", reason, draft_episode_sha: d.draft?.episode_sha }, true);
     d = to(d, "EXPIRED", { reason });
-    for (const s of closed) await refreshCard(d, s.sid6);
+    for (const s of closed) await quiet(() => refreshCard(d, s.sid6), "refresh card");
     await refreshCut(d);
     return true;
   }
@@ -198,11 +273,12 @@ export function createGate(deps) {
     let cut = { nonce: newNonce(), msg_id: null, skip: true, cut_sha: null, void: false };
     if (approved.length >= cfg.min_approved) {
       const c = buildCut({ episode: draft.episode, meta: draft.meta, sourcesTxt: draft.sourcesTxt, approvedIds: approved.map((s) => s.id), templates, minStories: cfg.min_approved });
+      assertPostedClean(c.files);
       rmSync(P.cut(day.date), { recursive: true, force: true });
       writeCut(P.cut(day.date), c, day.draft.episode_sha);
       cut = { ...cut, skip: false, cut_sha: c.cutSha, caption_sha: c.captionSha, approved_ids: approved.map((s) => s.id), words: c.words.total };
     }
-    audit(day.date, { event: "cut_proposed", cut_sha: cut.cut_sha, draft_episode_sha: day.draft.episode_sha, reason: cut.skip ? "fewer than the minimum approved" : null });
+    audit(day.date, { event: "cut_proposed", cut_sha: cut.cut_sha, draft_episode_sha: day.draft.episode_sha, reason: cut.skip ? "fewer than the minimum approved" : null }, true);
     to(day, "CUT_PROPOSED", { cut });
     return true;
   }
@@ -227,10 +303,12 @@ export function createGate(deps) {
     const draft = draftOf(day);
     const approvedIds = day.cut.approved_ids;
     const c = buildCut({ episode: draft.episode, meta: draft.meta, sourcesTxt: draft.sourcesTxt, approvedIds, templates, minStories: cfg.min_approved });
+    assertPostedClean(c.files);
     if (c.cutSha !== day.cut.cut_sha || hashCutDir(P.cut(day.date)).cutSha !== day.cut.cut_sha) { to(day, "RENDER_FAILED", { reason: "cut changed after approval; refusing to render" }); return true; }
+    try { assertCutMatchesApprovals(day, draft); } catch (e) { to(day, "RENDER_FAILED", { reason: e.message }); await alert(`refusing to render: ${e.message}`); return true; }
     rmSync(P.mp4(day.date), { force: true }); // never trust an mp4 a dead child may have half written
     const d0 = restart ? save({ ...day, render: { ...day.render, pid: null, exit: null, mp4_sha: null, restarts: day.render.restarts + 1 } }) : to(day, "RENDERING", { render: { started_at: clock(), pid: null, exit: null, restarts: 0, mp4_sha: null } });
-    audit(day.date, { event: "render_start", cut_sha: day.cut.cut_sha, draft_episode_sha: day.draft.episode_sha, reason: restart ? "restart" : null });
+    audit(day.date, { event: "render_start", cut_sha: day.cut.cut_sha, draft_episode_sha: day.draft.episode_sha, reason: restart ? "restart" : null }, true);
     const { pid } = runner.start("render", { date: day.date, cutDir: P.cut(day.date), episodePath: join(P.cut(day.date), "episode.json") });
     save({ ...d0, render: { ...d0.render, pid } });
     return true;
@@ -238,11 +316,13 @@ export function createGate(deps) {
 
   async function schedulePublish(day, to) {
     const date = day.date, sched = buildSchedule(date, cfg);
+    const refuse = async (reason, event = "hash mismatch") => { to(day, "PUBLISH_FAILED", { reason }); audit(date, { event: "publish_failed", reason: event, cut_sha: day.cut.cut_sha }, true); await alert(`refusing to publish: ${reason}`); return true; };
     const h = hashCutDir(P.cut(date));
-    if (h.cutSha !== day.cut.cut_sha || sha256(readFileSync(P.mp4(date))) !== day.render.mp4_sha) { to(day, "PUBLISH_FAILED", { reason: "cut or video changed after approval; refusing to publish" }); audit(date, { event: "publish_failed", reason: "hash mismatch", cut_sha: day.cut.cut_sha }); return true; }
+    if (h.cutSha !== day.cut.cut_sha || sha256(readFileSync(P.mp4(date))) !== day.render.mp4_sha) return refuse("cut or video changed after approval; refusing to publish");
     const caption = readFileSync(join(P.cut(date), "caption.txt"), "utf8");
     const cs = captionSha(caption);
-    if (cs !== day.cut.caption_sha) { to(day, "PUBLISH_FAILED", { reason: "caption differs from the approved caption" }); return true; }
+    if (cs !== day.cut.caption_sha) return refuse("caption differs from the approved caption", "caption mismatch");
+    try { assertCutMatchesApprovals(day, draftOf(day)); } catch (e) { return refuse(e.message, "approval mismatch"); }
     const whenMs = day.publish?.retry_when ?? sched.publishAt;
     let d = save({ ...day, publish: { ...day.publish, intent_at: day.publish?.intent_at ?? clock(), when_ms: whenMs, caption_sha: cs, upload_file: day.publish?.upload_file ?? null, post_id: null, recheck_at: null, last_poll_at: null, last_error: null } });
     try {
@@ -250,21 +330,46 @@ export function createGate(deps) {
       const live = await poster.findLive({ whenMs, captionSha: cs }); // unreachable here throws: we never POST blind
       const post = live ?? await poster.createPost({ caption, file: d.publish.upload_file, page: cfg.poster.page_id, when: isoManila(whenMs) });
       d = { ...d, publish: { ...d.publish, post_id: post.id, adopted: !!live } };
-    } catch (e) { save({ ...d, publish: { ...d.publish, last_error: e.message } }); log({ evt: "schedule_failed", msg: e.message }); return false; }
-    audit(date, { event: "scheduled", cut_sha: day.cut.cut_sha, draft_episode_sha: day.draft.episode_sha, reason: `post ${d.publish.post_id} for ${isoManila(whenMs)}` });
+    } catch (e) { save({ ...d, publish: { ...d.publish, last_error: redactErr(e.message) } }); log({ evt: "schedule_failed", msg: redactErr(e.message) }); throw e; } // the caller counts repeats and alerts
+    audit(date, { event: "scheduled", cut_sha: day.cut.cut_sha, draft_episode_sha: day.draft.episode_sha, reason: `post ${d.publish.post_id} for ${isoManila(whenMs)}` }, true);
     to(d, "SCHEDULED");
-    await quiet(() => say(`Scheduled for ${pht(whenMs)}. /hold cancels it until then. Post id ${d.publish.post_id}.`), "scheduled notice");
+    await quiet(() => say(`Scheduled for ${pht(whenMs)}. /hold cancels it until ${pht(whenMs - HOLD_LEAD)}. Post id ${d.publish.post_id}.`), "scheduled notice");
     return true;
   }
 
+  // DELETE, then look: {state: "gone" | "present" | "unknown", err}. "gone" is only believed when the poster answered the list call.
+  async function cancelPost(day) {
+    const id = day.publish.post_id;
+    let err = null;
+    try { await poster.deletePost(id); } catch (e) { err = e; }
+    try { return { state: (await poster.getPost(id)) ? "present" : "gone", err }; } catch (e) { return { state: "unknown", err: err ?? e }; }
+  }
+
+  // The poster's post fields are ASSUMED (see poster.mjs). A field the poster does not return can never justify deleting a post.
   async function recheckPost(day, to) {
     let post;
-    try { post = await poster.getPost(day.publish.post_id); } catch (e) { log({ evt: "recheck_unreachable", msg: e.message }); return false; }
-    const ok = post && post.status === "scheduled" && Date.parse(post.when) === day.publish.when_ms && post.media?.file === day.publish.upload_file && captionSha(post.caption ?? "") === day.publish.caption_sha;
-    if (ok) { save({ ...day, publish: { ...day.publish, recheck_at: clock() } }); return true; }
-    await quiet(() => poster.deletePost(day.publish.post_id), "delete mismatched post");
-    audit(day.date, { event: "publish_failed", reason: "06:55 re-check: the scheduled post is gone or differs from the approved one", cut_sha: day.cut.cut_sha });
-    to(day, "PUBLISH_FAILED", { reason: "06:55 re-check mismatch: post deleted" });
+    try { post = await poster.getPost(day.publish.post_id); } catch (e) { log({ evt: "recheck_unreachable", msg: redactErr(e.message) }); return false; }
+    const pub = day.publish;
+    if (!post) {
+      audit(day.date, { event: "publish_failed", reason: "06:55 re-check: the scheduled post is gone", cut_sha: day.cut.cut_sha }, true);
+      to(day, "PUBLISH_FAILED", { reason: "06:55 re-check: the scheduled post is gone" });
+      await alert("06:55 re-check: the scheduled post is gone from the poster. Nothing will be posted unless you /retry.");
+      return true;
+    }
+    const mismatch = [];
+    if (post.caption != null && captionSha(post.caption) !== pub.caption_sha) mismatch.push("caption");
+    if (post.media?.file != null && post.media.file !== pub.upload_file) mismatch.push("media");
+    if (post.when != null && Date.parse(post.when) !== pub.when_ms) mismatch.push("time");
+    if (mismatch.length) {
+      const r = await cancelPost(day);
+      audit(day.date, { event: "publish_failed", reason: `06:55 re-check: ${mismatch.join(", ")} differs from the approved post`, cut_sha: day.cut.cut_sha }, true);
+      to(day, "PUBLISH_FAILED", { reason: `06:55 re-check mismatch (${mismatch.join(", ")}): post ${r.state === "gone" ? "deleted" : "NOT deleted"}` });
+      await alert(r.state === "gone" ? `06:55 re-check: ${mismatch.join(", ")} of the scheduled post differs from the approved one. The post was deleted.` : `06:55 re-check: ${mismatch.join(", ")} of the scheduled post differs from the approved one and it could NOT be deleted. Delete it in the poster dashboard NOW.`);
+      return true;
+    }
+    const unverified = [post.caption == null && "caption", post.media?.file == null && "media", post.when == null && "time", post.status !== "scheduled" && `status "${post.status}"`].filter(Boolean);
+    if (unverified.length) await alert(`06:55 re-check could not verify ${unverified.join(", ")} of the scheduled post (the poster did not return them). The post was KEPT. Check it by hand.`);
+    save({ ...day, publish: { ...pub, recheck_at: clock() } });
     return true;
   }
 
@@ -272,24 +377,37 @@ export function createGate(deps) {
     const sched = buildSchedule(day.date, cfg);
     let post = null, err = null;
     try { post = await poster.getPost(day.publish.post_id); } catch (e) { err = e; }
-    const d = { ...day, publish: { ...day.publish, last_poll_at: clock() } };
+    const now = clock();
+    let d = { ...day, publish: { ...day.publish, last_poll_at: now } };
+    if (err && now - (d.publish.last_alert_at ?? 0) >= OUTAGE_ALERT_EVERY) {
+      d = { ...d, publish: { ...d.publish, last_alert_at: now } };
+      await alert(`the poster cannot be reached (${redactErr(err.message)}) and the post was due at ${pht(d.publish.when_ms)}. Check the Facebook Page.`);
+    }
     if (post?.status === "done") {
-      audit(day.date, { event: "published", cut_sha: day.cut.cut_sha, reason: `post ${post.id}` });
+      audit(day.date, { event: "published", cut_sha: day.cut.cut_sha, reason: `post ${post.id}` }, true);
       to(d, "PUBLISHED", { publish: { ...d.publish, result: post.results ?? null } });
       return true;
     }
-    if (post && ["failed", "partial", "missed"].includes(post.status)) { audit(day.date, { event: "publish_failed", reason: `poster status ${post.status}`, cut_sha: day.cut.cut_sha }); to(d, "PUBLISH_FAILED", { reason: `poster reports ${post.status}`, publish: { ...d.publish, result: post.results ?? null } }); return true; }
-    if (clock() > sched.hardStop) { audit(day.date, { event: "publish_failed", reason: "not confirmed by the hard stop", cut_sha: day.cut.cut_sha }); to(d, "PUBLISH_FAILED", { reason: err ? `poster unreachable at the hard stop: ${err.message}` : "not published by the hard stop" }); return true; }
+    if (post && ["failed", "missed"].includes(post.status)) { audit(day.date, { event: "publish_failed", reason: `poster status ${post.status}`, cut_sha: day.cut.cut_sha }, true); to(d, "PUBLISH_FAILED", { reason: `poster reports ${post.status}`, publish: { ...d.publish, result: post.results ?? null } }); return true; }
+    // "partial", or nothing confirmed by the hard stop: the post may be live, so it must never be auto-retried
+    if (post?.status === "partial" || now > sched.hardStop) {
+      const reason = post?.status === "partial" ? "poster reports partial" : err ? `poster unreachable at the hard stop: ${redactErr(err.message)}` : "not confirmed by the hard stop";
+      audit(day.date, { event: "publish_failed", reason: `unconfirmed: ${reason}`, cut_sha: day.cut.cut_sha }, true);
+      to(d, "PUBLISH_UNKNOWN", { reason, publish: { ...d.publish, result: post?.results ?? null } });
+      return true;
+    }
     save(d);
     return false;
   }
 
   // ---------- terminal days: ledger + one notification with the log head ----------
+  // Policy: a story a human REJECTED stays blocked 30 days whatever happens to the day. Approved, timed-out and undecided stories
+  // are freed when the day does not publish (kept as seen when a publish failed or its outcome is unknown: they were public-ready).
   function finalizeLedger(day) {
     const p = day.phase, date = day.date;
     if (p === "TAKEN_DOWN") return;
     if (["SKIPPED_PREFLIGHT", "SKIPPED_PIPELINE", "SKIPPED_MISSED_START"].includes(p)) { markDate(ledgerPath, date, "rejected"); return; }
-    const keepApproved = p === "PUBLISH_FAILED" || p === "HELD"; // approved stories were made public-ready: they stay "seen"
+    const keepApproved = p === "PUBLISH_FAILED" || p === "PUBLISH_UNKNOWN" || p === "HELD";
     for (const s of day.stories) {
       if (s.status === "REJECTED") markStory(ledgerPath, s.id, "blocked");
       else if (s.status === "APPROVED") { if (p === "PUBLISHED") markStory(ledgerPath, s.id, "published"); else if (!keepApproved) markStory(ledgerPath, s.id, "rejected"); }
@@ -299,13 +417,15 @@ export function createGate(deps) {
   async function finalize(day) {
     finalizeLedger(day);
     const v = verifyLog(P.approvals(day.date));
-    const head = v.ok ? `\nApprover log: ${v.lines} lines, head ${v.head}` : "";
-    const why = day.reason ? ` (${day.reason})` : "";
+    const head = v.ok ? `\nApprover log: ${v.lines} lines, head ${v.head}` : `\nALERT: the approver log is damaged at line ${v.line}: ${v.reason}. Do not rely on it until it is checked (gate verify-log ${day.date}).`;
+    const why = day.reason ? ` (${redactErr(day.reason, 300)})` : "";
+    const invalid = day.phase === "EXPIRED" && String(day.reason).startsWith("draft invalid");
     const msg = {
-      PUBLISHED: `PUBLISHED ${day.date}. Post ${day.publish?.post_id}${day.publish?.result ? ` ${JSON.stringify(day.publish.result).slice(0, 300)}` : ""}`,
-      EXPIRED: `No publish today (timeout)${why}. Nothing was posted.`, SKIPPED_BY_FOUNDER: "Today is skipped. Nothing was posted.",
+      PUBLISHED: `PUBLISHED ${day.date}. Post ${day.publish?.post_id}${day.publish?.result ? ` ${redactErr(JSON.stringify(day.publish.result), 300)}` : ""}`,
+      EXPIRED: invalid ? `No publish today${why}. Nothing was posted.` : `No publish today (timeout)${why}. Nothing was posted.`, SKIPPED_BY_FOUNDER: "Today is skipped. Nothing was posted.",
       SKIPPED_PREFLIGHT: `No publish today: ${day.reason}`, SKIPPED_PIPELINE: `No publish today: pipeline ${day.reason ?? "failed"}`, SKIPPED_MISSED_START: `No publish today: gate did not start by ${cfg.schedule.start_not_after} (${day.reason}).`,
       RENDER_FAILED: `No publish today: render failed${why}.`, PUBLISH_FAILED: `PUBLISH FAILED${why}. /retry works until ${cfg.schedule.hard_stop}.`, HELD: "Held. The scheduled post was cancelled.", TAKEN_DOWN: "Day marked TAKEN_DOWN.",
+      PUBLISH_UNKNOWN: `PUBLISH STATUS UNKNOWN${why}. The post MAY BE LIVE. Check the Facebook Page now, then send /confirm-published or /confirm-not-published. /retry is refused until you do.`,
     }[day.phase] ?? day.phase;
     await say(`${msg}${head}`);
     save({ ...day, finalized: true });
@@ -326,11 +446,19 @@ export function createGate(deps) {
     const date = day?.date ?? today;
     const ctx = { now, sched: buildSchedule(date, cfg), cfg };
     const r = ev.kind === "callback" ? handleCallback(day, ev, ctx) : handleText(day, ev, ctx);
-    for (const l of r.logs) audit(date, { ...l, message_id: l.message_id ?? ev.messageId });
+    let last = null;
+    for (const l of r.logs) last = audit(date, { ...l, message_id: l.message_id ?? ev.messageId });
+    if (day && r.day && r.day.phase !== day.phase) last = audit(date, { event: "state", reason: `${day.phase} -> ${r.day.phase}`, draft_episode_sha: day.draft?.episode_sha ?? null, cut_sha: day.cut?.cut_sha ?? null });
     let d = r.day;
     if (d !== day && d) save(d);
     if (ev.kind === "callback") await quiet(() => tg.answerCallback(ev.callbackId, r.answer), "answer callback");
-    for (const m of r.send) await quiet(() => say(m.text, m.markup ? { markup: m.markup } : {}), "reply");
+    if (last) await quiet(() => say(`Logged #${last.seq}. Approver log head: ${last.head}`), "log head");
+    for (const m of r.send) {
+      const sent = await quiet(() => say(m.text, m.markup ? { markup: m.markup } : {}), "reply");
+      if (m.redPrompt && sent?.date && d) { // Telegram's own timestamp of the request is the reference for the typed confirmation
+        d = save({ ...d, stories: d.stories.map((s) => (s.status === "RED_CONFIRM_WAIT" && s.red_wait && s.red_wait.tg_request_ms == null ? { ...s, red_wait: { ...s.red_wait, tg_request_ms: sent.date } } : s)) });
+      }
+    }
     for (const e of r.effects) await quiet(async () => { d = (await effect(e, d, date)) ?? d; }, `effect ${e.type}`);
   });
 
@@ -367,23 +495,36 @@ export function createGate(deps) {
     return d;
   }
 
+  // /hold: cancelled only when the poster verifiably no longer has the post AND that was known before the post time.
+  // Anything else that is not a plain failure (late or unverifiable answer) means the post may be live: PUBLISH_UNKNOWN.
   async function hold(day) {
     if (day.phase !== "SCHEDULED") return day;
-    try {
-      await poster.deletePost(day.publish.post_id);
-      if (await poster.getPost(day.publish.post_id)) throw new Error("post still present after DELETE");
-    } catch (e) { await quiet(() => say(`COULD NOT CANCEL the scheduled post: ${e.message}. Delete it in the poster dashboard NOW.`), "hold failed"); return day; }
-    audit(day.date, { event: "hold", reason: "/hold", cut_sha: day.cut?.cut_sha });
-    const d = save(transition(day, "HELD", clock(), { reason: "/hold" }));
+    const r = await cancelPost(day);
+    if (r.state === "gone" && clock() < day.publish.when_ms) {
+      audit(day.date, { event: "hold", reason: "/hold", cut_sha: day.cut?.cut_sha });
+      return go(day, "HELD", { reason: "/hold" });
+    }
+    if (r.state === "present") { await alert(`COULD NOT CANCEL the scheduled post: ${redactErr(r.err?.message ?? "still present after DELETE")}. Delete it in the poster dashboard NOW.`); return day; }
+    const d = go(day, "PUBLISH_UNKNOWN", { reason: r.state === "gone" ? "/hold answer arrived after the post time" : `/hold could not be verified (${redactErr(r.err?.message ?? "no answer")})` });
+    await alert("HOLD NOT CONFIRMED. The post may be live. Check the Facebook Page now.");
     return d;
   }
 
-  // /takedown <date> [reason]: P0 minimal. The archive is the defence record and is never deleted.
+  const idsOnDisk = (out) => {
+    for (const [f, pick] of [[join(out, "cut", "meta.json"), (j) => j.story_ids], [join(out, "episode.meta.json"), (j) => j.stories.map((s) => s.id)]]) {
+      try { const ids = pick(JSON.parse(readFileSync(f, "utf8"))); if (Array.isArray(ids) && ids.every((x) => typeof x === "string")) return ids; } catch { /* try the next source */ }
+    }
+    return [];
+  };
+
+  // /takedown <date> [reason]: P0 minimal. The archive is the defence record and is never deleted. The ledger is blocked first;
+  // the day is only marked TAKEN_DOWN when no scheduled or possibly-live post is left behind.
   async function takedown(date, reason) {
     const day = loadDay(P.day(date));
     const out = P.out(date);
     if ((!day || day.corrupt) && !existsSync(out)) { await say(`Nothing found for ${date}.`); return; }
-    const ids = day && !day.corrupt ? (day.cut?.approved_ids ?? day.stories.map((s) => s.id)) : [];
+    const haveDay = day && !day.corrupt;
+    const ids = haveDay ? (day.cut?.approved_ids ?? day.stories.map((s) => s.id)) : idsOnDisk(out);
     const tj = join(out, "takedown.json");
     const prev = existsSync(tj) ? JSON.parse(readFileSync(tj, "utf8")) : { requests: [] };
     const rec = { requested_at: new Date(clock()).toISOString(), reporter_contact: null, story_ids: ids, reason: reason || null, removed_at: null, announced_at: null };
@@ -393,10 +534,21 @@ export function createGate(deps) {
     for (const id of ids) n += markStory(ledgerPath, id, "taken_down");
     audit(date, { event: "takedown", reason: reason || null, draft_episode_sha: day?.draft?.episode_sha ?? null });
     let phaseNote = "no gate state";
-    if (day && !day.corrupt) {
-      try { save(transition(day, "TAKEN_DOWN", clock(), { reason: reason || "takedown", finalized: true })); phaseNote = "day marked TAKEN_DOWN"; } catch { phaseNote = `day stays ${day.phase} (it was never public)`; }
+    if (haveDay) {
+      const manual = "use /hold if it is still scheduled, otherwise remove the post on the Facebook Page by hand";
+      if (day.phase === "SCHEDULED" && clock() >= day.publish.when_ms - HOLD_LEAD) phaseNote = `day NOT marked: the post goes live within 2 minutes or already has (${manual})`;
+      else if (day.phase === "PUBLISH_UNKNOWN") phaseNote = `day NOT marked: the post may be live (${manual})`;
+      else {
+        let ok = true;
+        if (day.phase === "SCHEDULED") { // a scheduled post must be gone before the day can be called taken down
+          const r = await cancelPost(day);
+          ok = r.state === "gone";
+          if (!ok) phaseNote = `day NOT marked: the scheduled post could not be verified as deleted (${manual})`;
+        }
+        if (ok) { try { go(day, "TAKEN_DOWN", { reason: reason || "takedown", finalized: true }); phaseNote = day.phase === "SCHEDULED" ? "scheduled post deleted, day marked TAKEN_DOWN" : "day marked TAKEN_DOWN"; } catch { phaseNote = `day stays ${day.phase} (it was never public)`; } }
+      }
     }
-    await say(`Takedown recorded for ${date}: ${ids.length} stories, ${n} ledger rows blocked, ${phaseNote}. The archive is kept. Now: remove the post on the Facebook Page by hand if you have not, then see docs/takedown-runbook.md.`);
+    await say(`Takedown recorded for ${date}: ${ids.length} stories, ${n} ledger rows blocked, ${phaseNote}. The archive is kept. Now: confirm the post is gone from the Facebook Page, then see docs/takedown-runbook.md.`);
   }
 
   return { tick, onUpdate, paths: P, _advance: (date) => queue(() => advance(date)) };

@@ -65,6 +65,7 @@ export function decide(day, now, cfg, facts = {}) {
     }
     case "SCHEDULED": {
       if (!pub.recheck_at && now >= s.recheckAt && now < s.publishAt) return { do: "recheck_post" };
+      if (!pub.recheck_at && pub.when_ms === s.publishAt && now >= s.publishAt) return { do: "recheck_skipped" }; // the 06:55 window passed with the gate down
       if (now >= pub.when_ms && now - (pub.last_poll_at ?? 0) >= cfg.poster.poll_sec * 1e3) return { do: "poll_post" };
       return NOOP;
     }
