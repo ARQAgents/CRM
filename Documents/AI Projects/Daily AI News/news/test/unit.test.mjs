@@ -82,15 +82,15 @@ test("verify: why bans digits", () => {
 });
 
 test("verifyStory: limits and word band (soft vs hard)", () => {
-  const ok = { tag: "Acme AI invests", headline: "Acme AI will invest ₱5B in Cebu", script: "word ".repeat(98).trim(), why: "Mas mura ito." };
-  assert.deepEqual(verifyStory(ok, ctx, { target: 98 }), { hard: [], soft: [] });
-  const soft = verifyStory({ ...ok, script: "word ".repeat(80).trim() }, ctx, { target: 98 });
+  const ok = { tag: "AI TOOLS", headline: "Acme AI will invest ₱5B in Cebu", script: "word ".repeat(98).trim(), why: "Mas mura ito." };
+  assert.deepEqual(verifyStory(ok, ctx, { target: 98, tags: ["AI TOOLS"] }), { hard: [], soft: [] });
+  const soft = verifyStory({ ...ok, script: "word ".repeat(80).trim() }, ctx, { target: 98, tags: ["AI TOOLS"] });
   assert.equal(soft.soft.length, 1);
   assert.equal(soft.hard.length, 0);
-  assert.equal(verifyStory({ ...ok, script: "word ".repeat(40).trim() }, ctx, { target: 98 }).hard.length, 1);
-  assert.equal(verifyStory({ ...ok, tag: "x".repeat(35) }, ctx, { target: 98 }).hard.length, 1);
-  assert.equal(verifyStory({ ...ok, why: "x".repeat(121) }, ctx, { target: 98 }).hard.length, 1);
-  assert.equal(verifyStory({ ...ok, headline: "" }, ctx, { target: 98 }).hard.length, 1);
+  assert.equal(verifyStory({ ...ok, script: "word ".repeat(40).trim() }, ctx, { target: 98, tags: ["AI TOOLS"] }).hard.length, 1);
+  assert.equal(verifyStory({ ...ok, tag: "x".repeat(35) }, ctx, { target: 98, tags: ["AI TOOLS"] }).hard.length, 1);
+  assert.equal(verifyStory({ ...ok, why: "x".repeat(121) }, ctx, { target: 98, tags: ["AI TOOLS"] }).hard.length, 1);
+  assert.equal(verifyStory({ ...ok, headline: "" }, ctx, { target: 98, tags: ["AI TOOLS"] }).hard.length, 1);
 });
 
 test("claims: substring check, injection denylist, length", () => {

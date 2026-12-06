@@ -8,7 +8,12 @@ export class LlmError extends Error {
 export function createClient({ host, model, num_ctx, keep_alive, call_timeout_ms, warmup_timeout_ms, seed }, fetchImpl = fetch) {
   const post = async (body, timeoutMs) => {
     const res = await fetchImpl(`${host}/api/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
-    if (!res.ok) throw new LlmError("http", `Ollama HTTP ${res.status}`);
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      const e = new LlmError("http", `Ollama HTTP ${res.status}${text ? `: ${text.replace(/\s+/g, " ").slice(0, 200)}` : ""}`);
+      e.status = res.status;
+      throw e;
+    }
     return res.json();
   };
 
@@ -30,14 +35,16 @@ export function createClient({ host, model, num_ctx, keep_alive, call_timeout_ms
 
     // Returns parsed JSON. Invalid JSON: one retry. done_reason "length" (truncated) is a failure, not retried.
     async chatJson({ system, user, schema, temperature }) {
-      let last;
+      let last, transportRetried = false;
       for (let attempt = 0; attempt < 2; attempt++) {
         let body;
         try {
           body = await post({ model, stream: false, keep_alive, format: schema, messages: [{ role: "system", content: system }, { role: "user", content: user }], options: { num_ctx, temperature, seed } }, call_timeout_ms);
         } catch (e) {
-          if (e instanceof LlmError) throw e;
-          throw new LlmError(e.name === "TimeoutError" ? "timeout" : "http", e.message);
+          const err = e instanceof LlmError ? e : new LlmError(e.name === "TimeoutError" ? "timeout" : "http", e.message);
+          // a timeout, a dropped connection or an Ollama 5xx gets exactly one more try; 4xx never does
+          if (!transportRetried && (err.kind === "timeout" || (err.kind === "http" && (err.status == null || err.status >= 500)))) { transportRetried = true; attempt--; continue; }
+          throw err;
         }
         if (body.done_reason === "length") throw new LlmError("length", "output truncated (num_ctx/num_predict)");
         try { return JSON.parse(body.message?.content ?? ""); }

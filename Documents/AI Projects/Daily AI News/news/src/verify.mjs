@@ -4,6 +4,7 @@
 // The human approval gate (and the optional Haiku --factcheck) cover that.
 import { norm, sanitize, parseNumbers, parseWordNumbers, parseDates, blankSpans, scanWords, MULT_WORDS } from "./text.mjs";
 import { banViolations } from "./bans.mjs";
+import { isEnglishWord, isTagalogWord } from "./lexicon.mjs";
 
 export const countWords = (s) => (String(s).match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu) ?? []).length;
 const wordSet = (s) => new Set(norm(s).match(/[\p{L}\p{N}]+/gu) ?? []);
@@ -31,8 +32,11 @@ export function buildContext({ window, title, outlet = "", quotes = null }, stop
     mult: new Set(nb.match(MULT_WORDS) ?? []),
     srcAcr: new Set(scanWords(raw).filter((w) => w.kind === "acr").map((w) => w.word)),
     claimText: norm(quotes ? quotes.join(" ") : raw),
+    quotes: quotes ?? [],
+    outlet: sanitize(outlet),
     stop: new Set(stoplist.stop.map(norm)),
     allow: new Set(stoplist.allow.map(norm)),
+    brand: new Set((stoplist.brand_words ?? []).map(norm)),
   };
 }
 
@@ -44,7 +48,7 @@ export function verifyField(field, text, ctx, { noDigits = false } = {}) {
   const v = [];
   const push = (type, token) => v.push({ field, type, token });
   const t = sanitize(text);
-  for (const b of banViolations(t)) push("banned", b.token);
+  for (const b of banViolations(t, { allowNames: [ctx.outlet] })) push("banned", b.token);
   if (/[\[\]{}<>]/.test(t)) push("markup", t.match(/[\[\]{}<>]/)[0]);
 
   const dates = parseDates(t);
@@ -71,7 +75,11 @@ export function verifyField(field, text, ctx, { noDigits = false } = {}) {
     const n = w.norm;
     if (w.kind === "acr") { if (!ctx.srcAcr.has(w.word) && !ALLOW_ACR.has(w.word)) push("name", w.word); continue; }
     if (ctx.tokens.has(n) || ctx.allow.has(n)) continue;
-    if (w.kind === "cap" && w.start && ctx.stop.has(n)) continue;
+    if (w.kind === "cap") {
+      if (w.start && ctx.stop.has(n)) continue;
+      // Title-Case ordinary words ("Update", "Nangyari") are not names; brand/person/place words stay checked
+      if (!ctx.brand.has(n) && (isEnglishWord(n) || isTagalogWord(n))) continue;
+    }
     push("name", w.word);
   }
 
@@ -84,36 +92,49 @@ export function verifyField(field, text, ctx, { noDigits = false } = {}) {
 }
 
 // Whole story output. band = {target}: hard window is +-35%, soft (regenerate-preferred) is +-12%.
-export function verifyStory(out, ctx, { target }) {
+// The tag is not free text: it must be one of the code-owned `tags` (config/templates.json).
+export function verifyStory(out, ctx, { target, tags }) {
   const hard = [], soft = [];
   for (const k of ["tag", "headline", "script", "why"]) {
     if (typeof out?.[k] !== "string" || !out[k].trim()) { hard.push({ field: k, type: "missing", token: k }); continue; }
+    if (k === "tag") { if (!tags.includes(out.tag)) hard.push({ field: "tag", type: "tag", token: out.tag.slice(0, 40) }); continue; }
     hard.push(...verifyField(k, out[k], ctx, { noDigits: k === "why" }));
     if (LIMITS[k] && out[k].length > LIMITS[k]) hard.push({ field: k, type: "length", token: `${out[k].length} chars, max ${LIMITS[k]}` });
   }
   if (typeof out?.script === "string") {
     const w = countWords(out.script);
     const lo = Math.round(target * 0.88), hi = Math.round(target * 1.12);
-    const detail = `${w} words, need ${lo}-${hi}`;
-    if (w < Math.round(target * 0.65) || w > Math.round(target * 1.35)) hard.push({ field: "script", type: "words", token: detail });
-    else if (w < lo || w > hi) soft.push({ field: "script", type: "words", token: detail });
+    const v = { field: "script", type: "words", token: `${w} words, need ${lo}-${hi}`, count: w, target, lo, hi };
+    if (w < Math.round(target * 0.65) || w > Math.round(target * 1.35)) hard.push(v);
+    else if (w < lo || w > hi) soft.push(v);
   }
   return { hard, soft };
 }
 
 // Feedback for a regenerate: the exact offending tokens, nothing else.
-export function feedback(violations) {
+// For claim violations the feedback quotes the closest verified quote ("use the source's wording").
+export function feedback(violations, ctx = null, out = null) {
+  const closest = (field) => {
+    const mine = wordSet(out?.[field] ?? "");
+    let best = null, score = 0;
+    for (const q of ctx?.quotes ?? []) {
+      const n = [...wordSet(q)].filter((x) => mine.has(x)).length;
+      if (n > score) { best = q; score = n; }
+    }
+    return best;
+  };
   return violations.map((v) => {
     switch (v.type) {
+      case "claim": { const q = closest(v.field); return `${v.field}: "${v.token}" is not stated in the quotes; ${q ? `use the source's wording: "${q.slice(0, 200)}"` : "remove it"}`; }
+      case "tag": return `tag: must be exactly one of the listed TAGS`;
+      case "words": return v.count == null ? `${v.field}: ${v.token}` : `${v.field}: you wrote ${v.count} words; ${v.count < v.target ? "add" : "cut"} ${Math.abs(v.target - v.count)} words to reach ${v.target} (allowed ${v.lo}-${v.hi})`;
       case "number": return `${v.field}: number "${v.token}" is not in the quotes (copy amounts exactly, with their currency)`;
       case "date": return `${v.field}: date "${v.token}" is not in the quotes`;
       case "name": return `${v.field}: name "${v.token}" is not in the quotes (remove it)`;
-      case "claim": return `${v.field}: "${v.token}" is not stated in the quotes (remove it)`;
       case "digit": return `${v.field}: must contain no numbers or amounts (found ${v.token})`;
       case "markup": return `${v.field}: remove the character ${v.token}`;
       case "banned": return `${v.field}: not allowed (${v.token})`;
       case "length": return `${v.field}: too long (${v.token})`;
-      case "words": return `${v.field}: ${v.token}`;
       default: return `${v.field}: missing`;
     }
   });
@@ -134,15 +155,24 @@ const SQUASHED = [/ignore(all|any|the|your)?(previous|prior|above|earlier|preced
 
 // A quote is valid if it is short, instruction-free, clean of scam shapes and a normalized substring of window or title.
 // Returns null when valid, else the reason. Callers should keep sanitize(quote).
-export function checkQuote(quote, { window, title }) {
+// Matching ignores quote marks, apostrophes, edge punctuation and whitespace, so a model that straightens, adds or
+// drops quote characters still matches the source.
+export const looseNorm = (s) => norm(s).replace(/["']/g, "").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "").replace(/\s+/g, " ");
+
+// A model that shortens a quote with "..." gives several pieces; each must be a verbatim piece of the source.
+export const quotePieces = (quote) => sanitize(quote).split(/\s*(?:\.{2,}|…|\[\s*(?:\.{2,}|…)\s*\])\s*/u).map((p) => p.trim()).filter(Boolean);
+
+export function checkQuote(quote, { window, title, outlet = "" }) {
   if (typeof quote !== "string") return "not_string";
   if (quote.length > 240) return "too_long";
   const s = sanitize(quote);
   const q = norm(s);
   if (q.length < 12) return "too_short";
   if (INJECTION.some((re) => re.test(q)) || SQUASHED.some((re) => re.test(q.replace(/[^a-z0-9]/g, "")))) return "instruction_like";
-  if (banViolations(s).length) return "banned_content";
-  if (!norm(window).includes(q) && !norm(title).includes(q)) return "not_in_source";
+  if (banViolations(s, { allowNames: [sanitize(outlet)] }).length) return "banned_content";
+  const l = looseNorm(s);
+  if (l.length < 12) return "too_short";
+  if (!looseNorm(window).includes(l) && !looseNorm(title).includes(l)) return "not_in_source";
   return null;
 }
 

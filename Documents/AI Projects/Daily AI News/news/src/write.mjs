@@ -1,10 +1,10 @@
 import { readFileSync, writeFileSync, renameSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { extractMessages, writeMessages } from "./llm/prompts.mjs";
-import { EXTRACT_SCHEMA, WRITE_SCHEMA, normalizeExtract } from "./llm/schemas.mjs";
+import { extractMessages, writeMessages, repairWhyMessages } from "./llm/prompts.mjs";
+import { EXTRACT_SCHEMA, WHY_SCHEMA, writeSchema, normalizeExtract, normalizeWrite } from "./llm/schemas.mjs";
 import { LlmError } from "./llm/ollama.mjs";
-import { buildContext, verifyStory, feedback, checkQuote, figureFromQuote } from "./verify.mjs";
-import { sanitize, norm } from "./text.mjs";
+import { buildContext, verifyStory, feedback, checkQuote, quotePieces, looseNorm, LIMITS, figureFromQuote } from "./verify.mjs";
+import { sanitize } from "./text.mjs";
 import { banViolations } from "./bans.mjs";
 import { pickEpisode } from "./select.mjs";
 import { assemble } from "./assemble.mjs";
@@ -31,40 +31,54 @@ async function processStory(c, { llm, cfg, args, log, bandTarget }) {
   try {
     const m = extractMessages({ title, outlet, date: c.primary.published.slice(0, 10), window });
     ex = normalizeExtract(await llm.chatJson({ ...m, schema: EXTRACT_SCHEMA, temperature: t.extract }));
-  } catch (e) { if (e instanceof LlmError) return { ok: false, reason: `llm_${e.kind}` }; throw e; }
+  } catch (e) { if (e instanceof LlmError) return { ok: false, reason: `llm_${e.kind}`, detail: { error: e.message } }; throw e; }
 
+  // A quote the model shortened with "..." becomes one claim per piece; every piece must be verbatim in the source.
   const rejected = [], kept = [], keptIdx = new Map();
   ex.claims.forEach((cl, i) => {
-    const why = checkQuote(cl.quote, { window, title });
-    const quote = sanitize(cl.quote);
-    if (why || kept.some((k) => k.quote === quote)) rejected.push({ quote: quote.slice(0, 80), reason: why ?? "duplicate" });
-    else { keptIdx.set(i + 1, kept.length); kept.push({ quote, kind: cl.kind }); }
+    const pieces = quotePieces(cl.quote);
+    for (const quote of pieces.length ? pieces : [sanitize(cl.quote)]) {
+      const why = checkQuote(quote, { window, title, outlet });
+      if (why || kept.some((k) => k.quote === quote)) rejected.push({ quote: quote.slice(0, 80), reason: why ?? "duplicate" });
+      else { keptIdx.set(i + 1, [...(keptIdx.get(i + 1) ?? []), kept.length]); kept.push({ quote, kind: cl.kind }); }
+    }
   });
   if (kept.length < 2) return { ok: false, reason: "few_verified_claims", detail: { rejected } };
 
   const ctx = buildContext({ window, title, outlet, quotes: kept.map((k) => k.quote) }, cfg.stoplist);
   const lo = Math.round(bandTarget * 0.88), hi = Math.round(bandTarget * 1.12);
   const failures = [];
-  let notes = [];
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    let out;
+  const tags = cfg.templates.tags;
+  const schema = writeSchema(tags);
+  let notes = [], sawVerify = false;
+  // One regenerate for a verification failure; word-count-only failures get two.
+  for (let attempt = 1; ; attempt++) {
+    let s, hard, soft;
     try {
-      const m = writeMessages({ outlet, region: c.region, lang: args.lang, band: { lo, hi, target: bandTarget }, quotes: kept.map((k) => k.quote), notes });
-      out = await llm.chatJson({ ...m, schema: WRITE_SCHEMA, temperature: t.write });
-    } catch (e) { if (e instanceof LlmError) return { ok: false, reason: `llm_${e.kind}` }; throw e; }
-    const s = { tag: sanitize(out?.tag), headline: sanitize(out?.headline), script: sanitize(out?.script), why: sanitize(out?.why) };
-    const { hard, soft } = verifyStory(s, ctx, { target: bandTarget });
-    if (!hard.length && (!soft.length || attempt === 2)) {
+      const m = writeMessages({ outlet, region: c.region, lang: args.lang, band: { lo, hi, target: bandTarget }, quotes: kept.map((k) => k.quote), tags, notes });
+      const n = normalizeWrite(await llm.chatJson({ ...m, schema, temperature: t.write }));
+      s = { tag: sanitize(n.tag), headline: sanitize(n.headline), script: sanitize(n.script), why: sanitize(n.why) };
+      ({ hard, soft } = verifyStory(s, ctx, { target: bandTarget, tags }));
+      // only `why` too long: one cheap call that rewrites just `why`
+      if (hard.length && hard.every((v) => v.field === "why" && v.type === "length")) {
+        const r = await llm.chatJson({ ...repairWhyMessages({ why: s.why, lang: args.lang, max: LIMITS.why - 10 }), schema: WHY_SCHEMA, temperature: t.write });
+        s = { ...s, why: sanitize(r?.why) };
+        ({ hard, soft } = verifyStory(s, ctx, { target: bandTarget, tags }));
+      }
+    } catch (e) { if (e instanceof LlmError) return { ok: false, reason: `llm_${e.kind}`, detail: { error: e.message } }; throw e; }
+    if (!hard.length && (!soft.length || attempt >= 2)) {
       if (soft.length) log.warn(`story ${c.id}: accepted outside word band (${soft[0].token})`);
-      const figQuote = ex.figure_claim != null && keptIdx.has(ex.figure_claim) ? kept[keptIdx.get(ex.figure_claim)].quote : null;
+      const figQuote = ex.figure_claim != null ? (keptIdx.get(ex.figure_claim) ?? []).map((i) => kept[i].quote).find((q) => figureFromQuote(q)) : null;
       const figure = figQuote ? figureFromQuote(figQuote) : null;
       const others = [...new Set(c.members.filter((m) => m.tier < 3 && m.outlet !== outlet).map((m) => m.outlet))];
-      return { ok: true, story: { id: c.id, region: c.region, ...s, ...(figure ? { figure } : {}), sources: [outlet, ...others].slice(0, 2), actionable: ex.actionable, claims: kept.map((k) => k.quote), regenerated: attempt === 2 } };
+      return { ok: true, story: { id: c.id, region: c.region, ...s, ...(figure ? { figure } : {}), sources: [outlet, ...others].slice(0, 2), actionable: ex.actionable, claims: kept.map((k) => k.quote), regenerated: attempt > 1 } };
     }
-    failures.push({ attempt, violations: [...hard, ...soft] });
-    notes = feedback([...hard, ...soft]);
+    const all = [...hard, ...soft];
+    failures.push({ attempt, violations: all });
+    if (all.some((v) => v.type !== "words")) sawVerify = true;
+    if (attempt >= (sawVerify ? 2 : 3)) return { ok: false, reason: "verify_failed", detail: { failures } };
+    notes = feedback(all, ctx, s);
   }
-  return { ok: false, reason: "verify_failed", detail: { failures } };
 }
 
 const stage = (path, data) => { const tmp = `${path}.tmp`; writeFileSync(tmp, data); return () => renameSync(tmp, path); };
@@ -120,11 +134,11 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
     run_id: g.run_id, date, lang: args.lang, model: llm.model, ph_gap: sel.ph_gap, words, warnings,
     stories: stories.map((s) => {
       const c = byId.get(s.id);
-      const visible = norm(c.window_text);
+      const visible = looseNorm(c.window_text);
       return {
         id: s.id, region: s.region, outlet: c.primary.outlet, url: c.primary.url, source_urls: c.members.map((m) => m.url),
         single_source: c.single_source === true, text_via: c.primary.via,
-        claims: s.claims.map((q) => ({ quote: q, visible: visible.includes(norm(q)) })),
+        claims: s.claims.map((q) => ({ quote: q, visible: visible.includes(looseNorm(q)) })),
         regenerated: s.regenerated, text_status: c.text_status, ledger_id: s.id,
       };
     }),

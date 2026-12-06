@@ -22,9 +22,20 @@ const SCAM = [
 ];
 
 // Violations [{type, token}] for one text. Hashtags are allowed only in the code-owned caption template.
-export function banViolations(text, { allowHashtags = false } = {}) {
+// allowNames: exact outlet display names ("Newsbytes.PH") that would otherwise look like a domain. Only a standalone
+// occurrence counts; "Newsbytes.PH.evil.com" or "xNewsbytes.PH" is still a domain.
+export function banViolations(text, { allowHashtags = false, allowNames = [] } = {}) {
   const v = [];
-  const t = String(text);
+  let t = String(text);
+  for (const name of allowNames) {
+    if (!name) continue;
+    const n = name.toLowerCase();
+    for (let from = 0, i; (i = t.toLowerCase().indexOf(n, from)) >= 0; ) {
+      const before = t[i - 1] ?? " ", after = t[i + n.length] ?? " ";
+      if (/[\p{L}\p{N}.\-/@]/u.test(before) || /[\p{L}\p{N}\-/@]/u.test(after) || /\.[\p{L}\p{N}]/u.test(t.slice(i + n.length, i + n.length + 2))) from = i + n.length;
+      else t = `${t.slice(0, i)} ${t.slice(i + n.length)}`;
+    }
+  }
   const add = (type, token) => v.push({ type: "banned", token: `${type}: ${String(token).slice(0, 40)}` });
   let m;
   if ((m = t.match(URLISH))) add("link", m[0]);

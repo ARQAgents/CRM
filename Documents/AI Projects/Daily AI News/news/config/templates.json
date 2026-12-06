@@ -1,5 +1,19 @@
 {
   "_note": "Spoken text written as ARQAgents; tts/lexicon.json maps it to 'Ark Agents'. Placeholders: {weekday} {month} {day}.",
+  "tags": [
+    "AI TOOLS",
+    "MODELS & RESEARCH",
+    "REGULATION",
+    "POWER & DATA CENTERS",
+    "JOBS & SKILLS",
+    "SECURITY",
+    "CHIPS & COMPUTE",
+    "PAYMENTS",
+    "TELCO",
+    "FUNDING & DEALS",
+    "MEDIA & CREATORS",
+    "BUSINESS NEWS"
+  ],
   "taglish": {
     "weekdays": [
       "Linggo",

@@ -59,7 +59,7 @@ lowercase brand names. A human reads every episode before it is posted; the opti
 
 ## Tests
 
-`npm test` runs 78 offline tests: unit tests, security regressions (`test/security.test.mjs`), and end-to-end runs
+`npm test` runs 95 offline tests: unit tests, security regressions (`test/security.test.mjs`), tuning regressions from real-model output (`test/tuning.test.mjs`), and end-to-end runs
 through the real CLI against fixture feeds and a fake Ollama server (no network, no GPU).
 
 ## Security model
@@ -78,3 +78,11 @@ through the real CLI against fixture feeds and a fake Ollama server (no network,
 `config/sources.json`. Dead feeds are kept with `enabled:false` and a reason. A dead feed never fails a run; fewer than 3
 working per region does. Some outlets (for example business.inquirer.net) answer 403 to our honest user agent; those
 stories are dropped as `no_source_text`, never fetched around.
+
+## Verifier tuning notes
+
+- The tag is a code-owned enum (`tags` in `config/templates.json`); the model picks one, free text is rejected.
+- Capitalized words that are ordinary English (an-array-of-english-words) or Tagalog (`src/lexicon.mjs`) are not names, except `brand_words` in `config/stoplist.json` (brands, people, places), which must still appear in the source. Trade-off: an invented person whose surname is a plain word (e.g. "Cook") passes unless it is listed in `brand_words`.
+- The script comes back as `sentences[]`; code joins and counts. Word-count-only misses get 2 regenerates, verification failures 1; a too-long `why` is fixed by one repair call.
+- Quotes match ignoring quote marks/apostrophes; `...` splits a quote into verbatim pieces.
+- Ollama timeouts/5xx are retried once; drops record the HTTP status and message.
