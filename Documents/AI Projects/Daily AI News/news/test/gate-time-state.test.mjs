@@ -70,7 +70,7 @@ test("decide: approval phase cutoff, reminders, propose, red lapse", () => {
   assert.equal(decide({ ...d, reminders_sent: ["T-15"] }, at("06:10"), cfg).key, "T-5");
   assert.equal(decide(d, at("06:15"), cfg).do, "expire");
   assert.equal(decide({ ...d, stories: [st("APPROVED"), st("REJECTED", { sid6: "bbbbbb" })] }, at("05:50"), cfg).do, "propose_cut");
-  const red = { ...d, stories: [st("RED_CONFIRM_WAIT", { red: { wait_until: at("05:50") } })] };
+  const red = { ...d, stories: [st("RED_CONFIRM_WAIT", { red_wait: { wait_until: at("05:50") } })] };
   assert.equal(decide(red, at("05:49"), cfg).do, "noop");
   assert.equal(decide(red, at("05:51"), cfg).do, "red_wait_lapse");
 });

@@ -1,0 +1,124 @@
+import { randomBytes } from "node:crypto";
+import { parseCb, redPrompt, statusText, HELP } from "./cards.mjs";
+import { setStory, transition } from "./state.mjs";
+
+// Pure handlers: (day, event, ctx) -> {day, answer, send, logs, effects}. They never touch the network or disk;
+// the gate loop applies the effects (refresh a card, hold, resend, takedown) and writes the logs.
+// ctx: {now, sched, cfg}. Every callback gets an answer. Stale or foreign taps change nothing.
+export const newNonce = () => randomBytes(2).toString("hex");
+const none = (day, answer = "") => ({ day, answer, send: [], logs: [], effects: [] });
+const approvedOf = (day) => day.stories.filter((s) => s.status === "APPROVED");
+
+const storyLog = (day, s, event, extra = {}) => ({ event, story_id: s.id, text_sha256: s.story_sha, archive_sha256: s.archive_sha, draft_episode_sha: day.draft?.episode_sha, ...extra });
+
+function decide1(day, s, to, ctx, evMsg, event, extraLog = {}) {
+  const d = setStory(day, s.sid6, to, { nonce: newNonce(), decided_at: ctx.now, red_wait: null });
+  return { day: d, answer: to === "APPROVED" ? "Approved" : to === "REJECTED" ? "Rejected" : "Undone", send: [], logs: [storyLog(day, s, event, { message_id: evMsg, ...extraLog })], effects: [{ type: "refresh_card", sid: s.sid6 }] };
+}
+
+export function handleCallback(day, ev, ctx) {
+  const p = parseCb(ev.data);
+  if (!p) return none(day, "Unknown button");
+  if (!day) return none(day, "No active day");
+  if (p.sid === "cut") return cutAction(day, p, ev, ctx);
+  const s = day.stories.find((x) => x.sid6 === p.sid);
+  if (!s || ev.messageId !== s.card_msg_ids?.b) return none(day, "Stale card. Send /pending.");
+  if (p.vh !== s.story_sha.slice(0, 6)) return none(day, "Stale card (text changed). Send /pending.");
+  const target = { a: "APPROVED", r: "REJECTED", u: "PENDING", rq: "RED_CONFIRM_WAIT" }[p.act];
+  if (!target) return none(day, "Unknown button");
+  if (p.nonce !== s.nonce) return none(day, s.status === target ? `Already ${target.toLowerCase()}` : "Stale button. Send /pending.");
+  const open = p.act === "u" ? ["AWAITING_APPROVAL", "CUT_PROPOSED"] : ["AWAITING_APPROVAL"];
+  if (!open.includes(day.phase)) return none(day, "Decisions are closed for today");
+  if (ctx.now >= ctx.sched.cutoff) return none(day, "Cutoff passed");
+
+  switch (p.act) {
+    case "a":
+      if (s.is_private) return none(day, "Private name present: reject only");
+      if (s.is_red) return none(day, "Red story: use Approve (type to confirm)");
+      if (s.status !== "PENDING") return none(day, `Already ${s.status.toLowerCase()}`);
+      return decide1(day, s, "APPROVED", ctx, ev.messageId, "approve");
+    case "r":
+      if (!["PENDING", "RED_CONFIRM_WAIT"].includes(s.status)) return none(day, `Already ${s.status.toLowerCase()}`);
+      return decide1(day, s, "REJECTED", ctx, ev.messageId, "reject");
+    case "rq": {
+      if (!s.is_red || s.is_private || s.status !== "PENDING") return none(day, "Not available");
+      if (day.stories.some((x) => x.status === "RED_CONFIRM_WAIT")) return none(day, "Finish or reject the other red story first");
+      const wait = { wait_started_at: ctx.now, wait_until: ctx.now + ctx.cfg.red_wait_min * 60e3 };
+      return { day: setStory(day, s.sid6, "RED_CONFIRM_WAIT", { nonce: newNonce(), red_wait: wait }), answer: "Type the confirmation", send: [{ text: redPrompt(s.sid6, ctx.cfg.red_wait_min) }], logs: [storyLog(day, s, "red_confirm_requested", { message_id: ev.messageId })], effects: [{ type: "refresh_card", sid: s.sid6 }] };
+    }
+    case "u": {
+      if (!["APPROVED", "REJECTED"].includes(s.status)) return none(day, "Nothing to undo");
+      const r = decide1(day, s, "PENDING", ctx, ev.messageId, "undo", { reason: `was ${s.status}` });
+      if (day.phase === "CUT_PROPOSED") { // the cut is void: its button dies with the old cut id
+        r.day = transition({ ...r.day, cut: { ...day.cut, void: true, nonce: null } }, "AWAITING_APPROVAL", ctx.now);
+        r.effects.push({ type: "refresh_cut" });
+      }
+      return r;
+    }
+  }
+  return none(day, "Unknown button");
+}
+
+function cutAction(day, p, ev, ctx) {
+  const c = day.cut;
+  if (day.phase !== "CUT_PROPOSED" || !c || c.void || !c.nonce) return none(day, "That cut is no longer open");
+  if (ev.messageId !== c.msg_id) return none(day, "Stale cut message");
+  if (p.vh !== c.cut_sha?.slice(0, 6) && !c.skip) return none(day, "Stale cut");
+  if (p.nonce !== c.nonce) return none(day, "Stale button");
+  if (ctx.now >= ctx.sched.cutoff) return none(day, "Cutoff passed");
+  if (p.act === "cx") return { day: transition({ ...day, cut: { ...c, nonce: null } }, "SKIPPED_BY_FOUNDER", ctx.now), answer: "Day skipped", send: [], logs: [{ event: "skipped", cut_sha: c.cut_sha, draft_episode_sha: day.draft?.episode_sha, reason: "founder skipped at the cut" }], effects: [{ type: "refresh_cut" }] };
+  if (p.act === "ca") {
+    if (c.skip || approvedOf(day).length < ctx.cfg.min_approved) return none(day, "Not enough approved stories");
+    return { day: transition({ ...day, cut: { ...c, nonce: null, approved_at: ctx.now } }, "CUT_APPROVED", ctx.now), answer: "Cut approved. Rendering.", send: [], logs: [{ event: "cut_approved", cut_sha: c.cut_sha, draft_episode_sha: day.draft?.episode_sha, message_id: ev.messageId }], effects: [{ type: "refresh_cut" }] };
+  }
+  return none(day, "Unknown button");
+}
+
+const RED_RE = /^APPROVE RED ([0-9a-f]{6})$/;
+export function handleText(day, ev, ctx) {
+  const text = ev.text.trim();
+  if (text.startsWith("/")) return command(day, text, ctx);
+  const waiting = day?.stories.find((s) => s.status === "RED_CONFIRM_WAIT");
+  if (!waiting) return { ...none(day), send: [{ text: RED_RE.test(text) ? "No red approval is waiting for confirmation." : "Unknown input. /help" }] };
+  const base = { event: "red_confirm_typed", story_id: waiting.id, typed_text: ev.text, message_id: ev.messageId, text_sha256: waiting.story_sha, archive_sha256: waiting.archive_sha, draft_episode_sha: day.draft?.episode_sha };
+  const reject = (why, say) => ({ day, answer: "", send: [{ text: say }], logs: [{ ...base, result: why }], effects: [] });
+  const m = RED_RE.exec(ev.text); // exact: no trim, no case folding
+  if (!m || m[1] !== waiting.sid6) return reject(m ? "wrong_story" : "mismatch", `Not matched. Type exactly: APPROVE RED ${waiting.sid6}`);
+  const r = waiting.red_wait;
+  if (ev.date < Math.floor(r.wait_started_at / 1000) * 1000) return reject("sent_before_wait", "That message was sent before the request. Tap Approve (type to confirm) again.");
+  if (ctx.now > r.wait_until || ev.date > r.wait_until) return reject("expired", "Too late: the 10 minute window passed. Tap Approve (type to confirm) again.");
+  if (day.phase !== "AWAITING_APPROVAL" || ctx.now >= ctx.sched.cutoff) return reject("closed", "Decisions are closed for today.");
+  const d = setStory(day, waiting.sid6, "APPROVED", { nonce: newNonce(), decided_at: ctx.now, red_wait: null });
+  return { day: d, answer: "", send: [{ text: `Approved red story ${waiting.sid6}.` }], logs: [{ ...base, result: "accepted" }, storyLog(day, waiting, "approve", { message_id: ev.messageId, typed_text: ev.text })], effects: [{ type: "refresh_card", sid: waiting.sid6 }] };
+}
+
+function command(day, text, ctx) {
+  const [raw, ...args] = text.split(/\s+/);
+  const cmd = raw.split("@")[0].toLowerCase();
+  const say = (t, extra = {}) => ({ day, answer: "", send: [{ text: t }], logs: [], effects: [], ...extra });
+  switch (cmd) {
+    case "/start": case "/help": return say(HELP);
+    case "/status": return say(day ? statusText(day, ctx.sched) : "No day started yet.");
+    case "/pending":
+      if (!day || !["AWAITING_APPROVAL", "CUT_PROPOSED"].includes(day.phase)) return say("Nothing is waiting for a decision.");
+      return say("Resending. Old buttons no longer work.", { effects: [{ type: "resend_pending" }] });
+    case "/hold":
+      if (day?.phase !== "SCHEDULED") return say("Nothing is scheduled.");
+      if (ctx.now >= day.publish.when_ms) return say("Too late: the post time has passed. Delete it on the Facebook Page now.");
+      return say("Cancelling the scheduled post...", { effects: [{ type: "hold" }] });
+    case "/skip": {
+      if (!day || day.phase === "SCHEDULED") return say(day ? "Use /hold to cancel a scheduled post." : "No day started yet.");
+      try { return say("Today is skipped. No post.", { day: transition(day, "SKIPPED_BY_FOUNDER", ctx.now), logs: [{ event: "skipped", reason: "/skip", draft_episode_sha: day.draft?.episode_sha }] }); } catch { return say(`Cannot skip from ${day.phase}.`); }
+    }
+    case "/retry":
+      if (day?.phase !== "PUBLISH_FAILED") return say("No failed publish to retry.");
+      if (!day.render?.mp4_sha) return say("No rendered video to publish.");
+      if (ctx.now >= ctx.sched.hardStop) return say("Past 07:30: not auto-published. Post manually if you still want it.");
+      return say("Retrying: scheduling the post for 2 minutes from now.", { day: transition({ ...day, finalized: false, publish: { ...day.publish, retry_when: ctx.now + 120e3, post_id: null, result: null } }, "RENDERED", ctx.now), logs: [{ event: "retry", reason: "/retry" }] });
+    case "/takedown": {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(args[0] ?? "")) return say("Usage: /takedown YYYY-MM-DD reason");
+      return say("Recording the takedown...", { effects: [{ type: "takedown", date: args[0], reason: args.slice(1).join(" ").slice(0, 500) }] });
+    }
+    default: return say("Unknown command. /help");
+  }
+}

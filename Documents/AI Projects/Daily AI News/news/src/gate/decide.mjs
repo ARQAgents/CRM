@@ -37,7 +37,7 @@ export function decide(day, now, cfg, facts = {}) {
       return { do: "send_cards" };
     case "AWAITING_APPROVAL": {
       if (now >= s.cutoff) return expire("approval cutoff");
-      const lapsed = day.stories.find((x) => x.status === "RED_CONFIRM_WAIT" && now > x.red.wait_until);
+      const lapsed = day.stories.find((x) => x.status === "RED_CONFIRM_WAIT" && now > x.red_wait.wait_until);
       if (lapsed) return { do: "red_wait_lapse", sid: lapsed.sid6 };
       if (!day.stories.some(undecided)) return { do: "propose_cut" };
       const rm = remind();
