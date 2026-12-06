@@ -188,7 +188,7 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
         claims: s.claims.map((q) => ({ quote: q, visible: visible.includes(looseNorm(q)) })),
         regenerated: s.regenerated, ...(s.review ? { review: s.review } : {}), text_status: c.text_status, ledger_id: s.id,
         // legal evidence for the approval gate (Haiku path)
-        ...(s.lines ? { lines: s.lines, named: s.named, copy_overlap: s.copy_overlap, wire: s.review?.wire ?? null, wire_evidence: s.wire_evidence, allegation: s.allegation === true, red: s.red === true, ...(s.allegation_detail ? { allegation_detail: s.allegation_detail } : {}), source_archive: `sources/${s.id}.json` } : {}),
+        ...(s.lines ? { lines: s.lines, named: s.named, copy_overlap: s.copy_overlap, wire: s.review?.wire ?? null, wire_evidence: s.wire_evidence, allegation: s.allegation === true, red: s.red === true, ...(s.review_flag ? { review_flag: s.review_flag } : {}), ...(s.allegation_detail ? { allegation_detail: s.allegation_detail } : {}), source_archive: `sources/${s.id}.json` } : {}),
       };
     }),
     dropped: [...results].filter(([, r]) => !r.ok).map(([id, r]) => ({ id, title: byId.get(id).primary.title, reason: r.reason, flags: r.review?.flags ?? [], actions: r.review?.actions ?? [], ...(r.review?.allegation ? { allegation: r.review.allegation } : {}), ...(r.review?.rss_check ? { rss_check: r.review.rss_check } : {}) })),

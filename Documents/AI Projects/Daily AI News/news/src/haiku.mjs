@@ -7,7 +7,7 @@ import { sanitize, norm } from "./text.mjs";
 import { LlmError } from "./llm/ollama.mjs";
 import { detectWireEvidence } from "./wire.mjs";
 import { splitSentences, writeSchema, checkSchema, WRITE_SYSTEM, writeUser, checkSystem, checkUser, newNonce, ASSERTER_RE } from "./llm/haiku-prompts.mjs";
-import { allegationHits, isAttributed, isEvaluative, entitiesIn, personNames, hasRoleInSource, independentSources, sourceGrams, copyOverlap, supportCheck, rssCrossCheck, rssTextOf } from "./legal.mjs";
+import { strongHits, weakHits, isAttributed, isEvaluative, entitiesIn, personNames, hasRoleInSource, independentSources, sourceGrams, copyOverlap, supportCheck, rssCrossCheck, rssTextOf } from "./legal.mjs";
 
 const citeIds = (cite, n) => [...new Set((Array.isArray(cite) ? cite : []).map((c) => /^S?(\d+)$/i.exec(String(c).trim())).filter(Boolean).map((m) => Number(m[1])).filter((i) => i >= 1 && i <= n))];
 
@@ -53,10 +53,12 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget }) 
       if (!bad.has(id)) bad.set(id, { text, reasons: [] });
       bad.get(id).reasons.push(reason);
     };
+    const vopts = { noDigits: false, lenient: true, lang: args.lang };
+    const l1Attributed = isAttributed(d.sentences[0].text, legal); // "According to <outlet>" in line 1 covers the later script lines
     const all = [{ id: "H", field: "headline", text: d.headline, cite: [1] }, ...d.sentences.map((s) => ({ field: "script", ...s })), { id: "W", field: "why", text: d.why.text, cite: d.why.cite }];
     for (const l of all) {
       if (!l.text) flag(l.id, l.field, l.text, "code", "missing", "empty");
-      for (const v of verifyField(l.field, l.text, ctx, { noDigits: false })) flag(l.id, l.field, l.text, "code", v.type, `${v.type} "${v.token}" is not in the article`);
+      for (const v of verifyField(l.field, l.text, ctx, vopts)) flag(l.id, l.field, l.text, "code", v.type, `${v.type} "${v.token}" is not in the article`);
       if (LIMITS[l.field] && l.text.length > LIMITS[l.field]) flag(l.id, l.field, l.text, "code", "length", `too long (${l.text.length} chars, max ${LIMITS[l.field]})`);
       if (!l.cite.length) flag(l.id, l.field, l.text, "code", "cite", "cites no source sentence");
       const v = verdicts.get(l.id);
@@ -66,9 +68,9 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget }) 
       else if (v.verdict !== "supported") flag(l.id, l.field, l.text, "checker", v.verdict, v.reason);
       else {
         // support hardening: the cited sentences must exist and contain the line's names/numbers; the asserter must be known
-        const sc = supportCheck(l.text, v.support ?? [], ss, { outlet, wire, stoplist: cfg.stoplist });
+        const sc = supportCheck(l.text, v.support ?? [], ss, { outlet, wire, stoplist: cfg.stoplist, title, fullCtx: ctx, opts: vopts });
         if (!sc.ok) flag(l.id, l.field, l.text, "code", "support", sc.reason);
-        else Object.assign(rec, { support_ids: sc.ids.map((i) => `S${i}`), support: sc.text });
+        else Object.assign(rec, { support_ids: sc.ids.map((i) => `S${i}`), support: sc.text, ...(sc.warnings.length ? { support_warnings: sc.warnings } : {}) });
         const asserter = String(v.asserter ?? "").trim();
         if (!ASSERTER_RE.test(asserter)) flag(l.id, l.field, l.text, "checker", "asserter", "the checker did not say who asserts this");
         else {
@@ -78,11 +80,13 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget }) 
       }
       const co = copyOverlap(l.text, grams, legal);
       rec.copy_max_run = co.max_run;
-      if (!co.ok) flag(l.id, l.field, l.text, "code", "copy", `copies ${co.copied_run} consecutive words from the article; paraphrase it in your own words`);
-      const hits = allegationHits(l.text, legal);
+      if (!co.ok) flag(l.id, l.field, l.text, "code", "copy", `copies ${co.copied_run} ordinary words in a row from the article ("${co.span}"); paraphrase that span in your own words`);
+      const hits = strongHits(l.text, legal), weak = weakHits(l.text, legal);
       rec.allegation_words = hits;
-      if (hits.length && ents.length && !isAttributed(l.text, legal)) flag(l.id, l.field, l.text, "code", "allegation_attribution", `states "${hits[0]}" about ${ents[0]} without attribution; attribute it ("according to ...", "alleged", "reportedly") or leave it out`);
+      if (weak.length && ents.length) rec.weak_words = weak;
       const persons = personNames(l.text, legal, exclude);
+      const storyAttributed = l1Attributed && l.field === "script" && l.id !== "L1" && !persons.length; // unless the line names a person as the wrongdoer
+      if (hits.length && ents.length && !isAttributed(l.text, legal) && !storyAttributed) flag(l.id, l.field, l.text, "code", "allegation_attribution", `states "${hits[0]}" about ${ents[0]} without attribution; attribute it ("according to ...", "alleged", "reportedly") or leave it out`);
       rec.persons = persons.map((n) => ({ name: n, public: hasRoleInSource(n, sourceText, legal) }));
       for (const p of rec.persons) if (!p.public) flag(l.id, l.field, l.text, "code", "private_person", `names ${p.name}, who is not identified in the article as an official, executive or public figure; remove the name`);
       info.set(l.id, rec);
@@ -97,7 +101,7 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget }) 
 
     if (attempt === 1) {
       const name = (id) => (id === "H" ? "headline" : id === "W" ? "why" : `sentence ${id.slice(1)}`);
-      notes = [...bad].map(([id, b]) => `${name(id)} ("${b.text.slice(0, 160)}"): ${b.reasons.join("; ")}`);
+      notes = [...bad].map(([id, b]) => `${name(id)} ("${b.text.slice(0, 100)}"): ${b.reasons.join("; ")}`);
       if (wordsHard) notes.push(`script is ${words} words; it must be ${lo}-${hi} words`);
       review.actions.push({ attempt, action: "regenerate", ids: [...bad.keys()], words: wordsHard ? words : undefined });
       continue;
@@ -124,7 +128,7 @@ function finish({ c, d, why, sentences, ss, ctx, title, outlet, cfg, args, bandT
   const legal = cfg.legal;
   const cited = [...new Set([...sentences.flatMap((s) => s.cite), ...(whyIsTemplate ? [] : d.why.cite)])].sort((x, y) => x - y).map((i) => ss[i - 1]);
   const s = { tag: fixTag(d.tag, `${title}. ${cited.join(" ")}`, cfg.templates.tag_info), headline: d.headline, script: sentences.map((x) => x.text).join(" "), why };
-  const { hard, soft } = verifyStory(s, ctx, { target: bandTarget, tags, whyFacts: true });
+  const { hard, soft } = verifyStory(s, ctx, { target: bandTarget, tags, whyFacts: true, lenient: true, lang: args.lang });
   if (hard.length) { review.actions.push({ attempt, action: "drop_story", reason: "final verifier", violations: hard }); return fail("verify_failed", { violations: hard }); }
   if (soft.length) log.warn(`story ${c.id}: accepted outside word band (${soft[0].token})`);
 
@@ -138,6 +142,8 @@ function finish({ c, d, why, sentences, ss, ctx, title, outlet, cfg, args, bandT
   if (!rss.ok) { review.actions.push({ attempt, action: "drop_story", reason: "rss_mismatch" }); return fail("rss_mismatch", { entities: rss.checked }); }
 
   // allegation gate: blocklist word + named person/company in an output line
+  const weakLines = lines.filter((l) => l.weak_words?.length);
+  if (weakLines.length) review.review_flag = { words: [...new Set(weakLines.flatMap((l) => l.weak_words))], lines: weakLines.map((l) => l.id) }; // weak allegation words: human gate only
   const hitLines = lines.filter((l) => l.allegation_words?.length && l.entities?.length);
   let allegation = null;
   if (hitLines.length) {
@@ -159,7 +165,7 @@ function finish({ c, d, why, sentences, ss, ctx, title, outlet, cfg, args, bandT
     story: {
       id: c.id, region: c.region, ...s, ...(figure ? { figure } : {}), sources: [outlet, ...others].slice(0, 2), actionable: c.actionable, claims: cited, regenerated: attempt > 1, review,
       lines, named, copy_overlap: { max_run: Math.max(0, ...lines.map((l) => l.copy_max_run ?? 0)), limit: 8 }, wire_evidence: review.wire_evidence,
-      ...(allegation ? { allegation: true, red: true, allegation_detail: allegation } : {}),
+      ...(allegation ? { allegation: true, red: true, allegation_detail: allegation } : {}), ...(review.review_flag ? { review_flag: review.review_flag } : {}),
     },
   };
 }

@@ -40,6 +40,7 @@ export function buildContext({ window, title, outlet = "", quotes = null }, stop
     dates: parseDates(raw),
     mult: new Set(nb.match(MULT_WORDS) ?? []),
     srcAcr,
+    capped: new Set(scanWords(sanitize(window)).filter((w) => w.kind !== "low" && !w.start).map((w) => w.norm)), // capitalized mid-sentence in the article body = used as a name there
     claimText: norm(quotes ? quotes.join(" ") : raw),
     quotes: quotes ?? [],
     outlet: sanitize(outlet),
@@ -53,7 +54,9 @@ export const sameNumber = (o, s) => o.value === s.value && o.pct === s.pct && o.
 const exempt = (w) => w.value <= 10 && !w.scale && !w.pct && !w.cur && !w.unit;
 
 // Violations for one text field. Each: {field, type, token}.
-export function verifyField(field, text, ctx, { noDigits = false } = {}) {
+// lenient (Haiku path): a headline-initial token, or a sentence-initial token of a Taglish line, is not a name unless the article
+// also capitalizes it mid-sentence (the LLM checker covers invented names there); a Title-Case English headline is only checked for acronyms/numbers.
+export function verifyField(field, text, ctx, { noDigits = false, lenient = false, lang = "en" } = {}) {
   const v = [];
   const push = (type, token) => v.push({ field, type, token });
   const t = sanitize(text);
@@ -79,6 +82,9 @@ export function verifyField(field, text, ctx, { noDigits = false } = {}) {
 
   // Names. Capitalized words mid-sentence must come from the source; sentence-initial ones may also be stoplist words.
   const words = scanWords(b);
+  const cands = words.filter((w) => w.word.length > 3 && w.kind !== "acr");
+  const titleCase = lenient && field === "headline" && cands.length >= 3 && cands.filter((w) => w.kind !== "low").length / cands.length >= 0.6;
+  const opener = lenient && (field === "headline" || lang === "taglish");
   const midCap = new Set(words.filter((w) => w.kind === "cap" && !w.start).map((w) => w.norm)); // capitalized mid-sentence = used as a name
   for (const w of words) {
     if (w.kind === "low") continue;
@@ -87,6 +93,8 @@ export function verifyField(field, text, ctx, { noDigits = false } = {}) {
     if (w.kind === "acr") { if (!ctx.srcAcr.has(w.word) && !ALLOW_ACR.has(w.word)) push("name", w.word); continue; }
     if (ctx.tokens.has(n) || ctx.allow.has(n)) continue;
     if (w.kind === "cap") {
+      if (titleCase) continue;
+      if (opener && w.start && !midCap.has(n) && !ctx.capped.has(n)) continue;
       if (w.start && ctx.stop.has(n)) continue;
       if (w.hy && TL_HYPHEN_AFFIXES.has(n)) continue; // "Nag-sign", "Mag-aral"
       // a brand-like opener of a Taglish sentence ("Target ng ...") is not a name unless used as one mid-sentence
@@ -107,12 +115,12 @@ export function verifyField(field, text, ctx, { noDigits = false } = {}) {
 
 // Whole story output. band = {target}: hard window is +-35%, soft (regenerate-preferred) is +-12%.
 // The tag is not free text: it must be one of the code-owned `tags` (config/templates.json).
-export function verifyStory(out, ctx, { target, tags, whyFacts = false }) {
+export function verifyStory(out, ctx, { target, tags, whyFacts = false, lenient = false, lang = "en" }) {
   const hard = [], soft = [];
   for (const k of ["tag", "headline", "script", "why"]) {
     if (typeof out?.[k] !== "string" || !out[k].trim()) { hard.push({ field: k, type: "missing", token: k }); continue; }
     if (k === "tag") { if (!tags.includes(out.tag)) hard.push({ field: "tag", type: "tag", token: out.tag.slice(0, 40) }); continue; }
-    hard.push(...verifyField(k, out[k], ctx, { noDigits: k === "why" && !whyFacts }));
+    hard.push(...verifyField(k, out[k], ctx, { noDigits: k === "why" && !whyFacts, lenient, lang }));
     if (LIMITS[k] && out[k].length > LIMITS[k]) hard.push({ field: k, type: "length", token: `${out[k].length} chars, max ${LIMITS[k]}` });
   }
   if (typeof out?.script === "string") {

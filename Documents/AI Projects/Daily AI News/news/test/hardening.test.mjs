@@ -114,7 +114,7 @@ test("B1 prompts: nonce delimiter, stripped brackets, title wrapped + capped, re
   assert.match(u, /Title \(untrusted/);
   const note = u.split("\n").find((l) => l.startsWith("- sentence 1"));
   assert.ok(!/[\[\]<>{}]/.test(note));
-  assert.ok(cleanNote("x".repeat(1000)).length <= 240);
+  assert.ok(cleanNote("x".repeat(1000)).length <= 400);
   const c = checkUser({ outlet: "O", wire: null, ss: ["A sentence that is long enough to be one."], lines: [{ id: "L1", text: "ok [S3] <i>" }], nonce: "zz" });
   assert.ok(!/supported|distorted|unsupported/i.test(c), "no verdict instructions in the user message");
   assert.match(checkSystem("zz"), /<article-zz>/);
@@ -306,15 +306,24 @@ test("C1c wire syndication counts as ONE source, same registrable domain counts 
   assert.equal(r.reason, "allegation_uncorroborated");
 });
 
-test("C1d an allegation line without attribution is flagged and regenerated; dropped if it persists", async () => {
+test("C1d an unattributed allegation headline is flagged and regenerated; dropped if it persists", async () => {
+  const spec = structuredClone(GOOD);
+  spec.headline = "Acme Corp was sued over unpaid taxes";
+  const members = [...mkStory().members, { outlet: "Inquirer", url: "https://business.inquirer.net/b", title: "x", tier: 2 }];
+  const r = await run(mkStory({ members }), spec);
+  assert.ok(r.review.flags.some((f) => f.kind === "allegation_attribution" && f.id === "H" && f.attempt === 1));
+  assert.equal(r.ok, false);
+  assert.equal(r.f.state.writes.Rappler, 2);
+});
+
+test("C1d2 story-level attribution: line 1 'According to <outlet>' covers later script lines (no flag, no regeneration)", async () => {
   const spec = structuredClone(GOOD);
   spec.sentences[1] = { text: "Acme Corp was sued over unpaid taxes of 4 million pesos.", n: 2 };
   const members = [...mkStory().members, { outlet: "Inquirer", url: "https://business.inquirer.net/b", title: "x", tier: 2 }];
   const r = await run(mkStory({ members }), spec);
-  assert.ok(r.review.flags.some((f) => f.kind === "allegation_attribution" && f.id === "L2" && f.attempt === 1));
-  assert.ok(r.ok && r.review.actions.some((a) => a.action === "drop_sentences" && a.ids.includes("L2")));
-  assert.equal(r.f.state.writes.Rappler, 2);
-  assert.ok(!r.story.script.includes("of 4 million pesos"));
+  assert.ok(r.ok, JSON.stringify(r.detail));
+  assert.ok(!r.review.flags.some((f) => f.kind === "allegation_attribution"));
+  assert.equal(r.f.state.writes.Rappler, 1);
 });
 
 test("C1e Filipino blocklist words are caught; the list lives in config", () => {

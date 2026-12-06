@@ -77,7 +77,7 @@ test("cap: aborts BEFORE a call that would exceed, exit 5, no SDK call, nothing 
 });
 
 test("cap: a run can start under the cap and abort mid-run when the next call would cross it", async () => {
-  seed(0.8590); // room for ~1 call only
+  seed(0.8545); // room for ~1 call only (write worst case ~$0.0063, check ~$0.0083)
   const { code, stderr } = await cli("run");
   assert.equal(code, 5);
   assert.ok(fake.state.calls.length >= 1 && fake.state.calls.length < 8);

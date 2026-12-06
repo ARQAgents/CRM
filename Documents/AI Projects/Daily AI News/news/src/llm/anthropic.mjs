@@ -27,21 +27,26 @@ export function createAnthropicClient({ cfg, env, spend, sdk = null }) {
     async parse({ system, user, schema, effort, kind }) {
       // conservative worst case: ~3 chars per input token (Tagalog is denser) + schema overhead, output at max_tokens
       const estIn = Math.ceil((system.length + user.length) / 3) + 600;
-      const est = estIn * pIn + a.max_tokens * pOut;
+      // adaptive thinking counts toward max_tokens, so the budgets are large; the reservation always uses the configured one
+      const maxTokens = (kind === "check" ? a.check_max_tokens : a.write_max_tokens) ?? a.max_tokens;
+      const est = estIn * pIn + maxTokens * pOut;
       const tries = 1 + (a.retries ?? 2);
+      let truncRetried = false;
       for (let attempt = 1; ; attempt++) {
         const ticket = spend.reserve(est);
         let r;
         try {
           r = await client.messages.parse({
-            model: a.model, max_tokens: a.max_tokens, system,
+            model: a.model, max_tokens: maxTokens, system,
             output_config: { format: zodOutputFormat(schema), effort },
             messages: [{ role: "user", content: user }],
           });
         } catch (e) {
           spend.record({ ticket, kind, model: a.model }); // possibly billed (timeout, parse error after a 200): keep the worst case
           const status = e?.status;
-          const err = new LlmError(e?.name === "APIConnectionTimeoutError" ? "timeout" : "http", scrub(`Anthropic ${status ? `HTTP ${status}` : "error"}: ${e?.message ?? e}`).slice(0, 300));
+          const unparsable = /Failed to parse structured output/i.test(String(e?.message)); // truncated or malformed JSON, not a transport failure
+          if (unparsable && attempt < tries && !truncRetried) { truncRetried = true; continue; } // one retry at the same settings, reserved and recorded like any other attempt
+          const err = new LlmError(unparsable ? "invalid_json" : e?.name === "APIConnectionTimeoutError" ? "timeout" : "http", scrub(`Anthropic ${status ? `HTTP ${status}` : "error"}: ${e?.message ?? e}`).slice(0, 300));
           err.status = status;
           if (attempt < tries && retryable(e)) { await new Promise((res) => setTimeout(res, (a.retry_delay_ms ?? 800) * attempt)); continue; }
           throw err;
@@ -49,6 +54,7 @@ export function createAnthropicClient({ cfg, env, spend, sdk = null }) {
         const tIn = r.usage?.input_tokens, tOut = r.usage?.output_tokens;
         const known = Number.isFinite(tIn) && Number.isFinite(tOut) && tIn >= 0 && tOut >= 0;
         spend.record({ ticket, kind, model: a.model, tokensIn: known ? tIn : null, tokensOut: known ? tOut : null, usd: known ? tIn * pIn + tOut * pOut : null });
+        if (r.stop_reason === "max_tokens" && attempt < tries && !truncRetried) { truncRetried = true; continue; } // same: one counted retry
         if (r.stop_reason === "refusal" || r.stop_reason === "max_tokens" || !r.parsed_output) throw new LlmError("invalid_json", `no usable output (${r.stop_reason})`);
         return r.parsed_output;
       }

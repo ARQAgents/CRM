@@ -10,9 +10,10 @@ const wordsRe = (list, flags = "giu") => new RegExp(String.raw`(?<![\p{L}\p{N}])
 const compiled = new WeakMap();
 function lists(legal) {
   if (!compiled.has(legal)) {
-    const allegation = [...legal.allegation_en, ...legal.allegation_tl];
+    const strong = [...legal.allegation.strong.en, ...legal.allegation.strong.tl], weak = [...legal.allegation.weak.en, ...legal.allegation.weak.tl];
+    const allegation = [...strong, ...weak];
     compiled.set(legal, {
-      allegation: wordsRe(allegation), allegationSet: new Set(allegation.flatMap((w) => norm(w).split(" "))),
+      strong: wordsRe(strong), weak: wordsRe(weak), allegation: wordsRe(allegation), allegationSet: new Set(allegation.flatMap((w) => norm(w).split(" "))),
       attribution: wordsRe(legal.attribution_markers, "iu"), evaluative: wordsRe(legal.evaluative, "iu"), role: wordsRe(legal.role_words, "iu"),
       org: new Set(legal.org_words), place: new Set(legal.place_words), first: new Set(legal.first_names),
     });
@@ -23,7 +24,10 @@ const uniq = (a) => [...new Set(a)];
 const GENERIC_ACR = new Set(["AI", "PH", "ARQ", "PHP", "USD", "PHT", "CEO", "CFO", "CTO", "COO", "CIO", "US", "EU", "UK", "UN", "IT", "GDP", "IPO", "SME", "MSME", "BPO", "API"]); // titles and generic terms, not companies or people
 
 // ---------- allegation gate ----------
-export const allegationHits = (text, legal) => uniq([...norm(text).matchAll(lists(legal).allegation)].map((m) => m[0]));
+const hitsOf = (re, text) => uniq([...norm(text).matchAll(re)].map((m) => m[0]));
+export const allegationHits = (text, legal) => hitsOf(lists(legal).allegation, text); // strong + weak
+export const strongHits = (text, legal) => hitsOf(lists(legal).strong, text); // drop + attribution gate
+export const weakHits = (text, legal) => hitsOf(lists(legal).weak, text); // review flag only
 export const isAttributed = (text, legal) => lists(legal).attribution.test(norm(text));
 export const isEvaluative = (text, legal) => lists(legal).evaluative.test(norm(text));
 
@@ -110,37 +114,60 @@ export function sourceGrams(text, n = 8) {
   for (let i = 0; i + n <= w.length; i++) set.add(w.slice(i, i + n).join(" "));
   return set;
 }
-// Longest run of consecutive words copied from the source that is NOT an allowed attributed quote (<=25 words inside quotation marks).
+// Longest run of consecutive ordinary words copied from the source that is NOT an allowed attributed quote (<=25 words inside quotation marks).
+// Names, numbers, acronyms, capitalized titles and job titles inside a run do not count: they cannot be paraphrased.
+const CONNECT = new Set(["of", "and", "the", "for", "ng", "at", "sa", "de", "&"]);
+const casePrep = (s) => String(s ?? "").normalize("NFKC").normalize("NFD").replace(/\p{M}/gu, "").replace(/[‘’‚′`´]/g, "'").replace(/'/g, "");
 export function copyOverlap(line, grams, legal, n = 8) {
   const t = toks(line);
+  const cased = casePrep(line);
+  const sameLen = cased.length === prep(line).length;
+  const L = lists(legal);
+  const roleSet = new Set(legal.role_words.flatMap((w) => norm(w).split(" ")));
+  const exempt = t.map((x, k) => {
+    const cw = sameLen ? cased.slice(x.i, x.i + x.t.length) : x.t;
+    if (/\d/.test(cw) || (/^\p{Lu}{2,}$/u.test(cw)) || roleSet.has(x.t)) return true;
+    if (!/^\p{Lu}/u.test(cw)) return false;
+    const before = cased.slice(0, x.i).trimEnd();
+    const start = before === "" || /[.!?:"]$/.test(before);
+    return !start || L.org.has(x.t); // a capitalized sentence opener is an ordinary word unless it is an org word
+  });
+  for (let k = 1; k < t.length - 1; k++) if (CONNECT.has(t[k].t) && exempt[k - 1] && exempt[k + 1]) exempt[k] = true;
   const covered = new Array(t.length).fill(false);
   for (let i = 0; i + n <= t.length; i++) if (grams.has(t.slice(i, i + n).map((x) => x.t).join(" "))) for (let k = i; k < i + n; k++) covered[k] = true;
   const nl = prep(line);
   const quotes = [...nl.matchAll(/"([^"]+)"/g)].map((m) => ({ s: m.index, e: m.index + m[0].length, words: toks(m[1]).length }));
   const attributed = isAttributed(line, legal);
-  let max = 0, bad = 0;
+  let max = 0, bad = 0, span = "";
   for (let i = 0; i < t.length;) {
     if (!covered[i]) { i++; continue; }
     let j = i;
     while (j < t.length && covered[j]) j++;
-    const len = j - i;
+    const len = exempt.slice(i, j).filter((e) => !e).length;
     const allowed = attributed && quotes.some((q) => q.words <= 25 && t[i].i >= q.s && t[j - 1].i < q.e);
     max = Math.max(max, len);
-    if (!allowed) bad = Math.max(bad, len);
+    if (!allowed && len > bad) { bad = len; span = (sameLen ? cased : nl).slice(t[i].i, t[j - 1].i + t[j - 1].t.length).slice(0, 140); }
     i = j;
   }
-  return { max_run: max, copied_run: bad, ok: bad < n };
+  return { max_run: max, copied_run: bad, span, ok: bad < n };
 }
 
 // ---------- support check ----------
-// The sentences the checker cites must exist and contain the line's key names, numbers and dates.
-export function supportCheck(line, ids, ss, { outlet, wire, stoplist }) {
+// The sentences the checker cites must exist. Numbers and dates in the line must be in the cited sentences (strict).
+// A name must be in the cited sentences, the article title or the sentence just before a cited one (a pronoun often hides it);
+// a name found elsewhere in the article is only a warning, a name that is nowhere in the article (fullCtx) is a flag.
+export function supportCheck(line, ids, ss, { outlet, wire, stoplist, title = "", fullCtx = null, opts = {} }) {
   const valid = uniq(ids.map((x) => /^S?(\d+)$/i.exec(String(x).trim())).filter(Boolean).map((m) => Number(m[1])).filter((i) => i >= 1 && i <= ss.length));
-  if (!valid.length) return { ok: false, ids: [], reason: "the checker cited no existing source sentence" };
+  if (!valid.length) return { ok: false, ids: [], reason: "the checker cited no existing source sentence", warnings: [] };
+  const o = `${outlet} ${wire ?? ""}`;
   const cited = valid.map((i) => ss[i - 1]).join(" ");
-  const ctx = buildContext({ window: cited, title: "", outlet: `${outlet} ${wire ?? ""}` }, stoplist);
-  const missing = verifyField("x", line, ctx).filter((v) => ["name", "number", "date"].includes(v.type));
-  return { ok: !missing.length, ids: valid, text: valid.map((i) => ss[i - 1]), reason: missing.length ? `cited sentences do not contain ${missing.map((v) => `"${v.token}"`).join(", ")}` : null };
+  const near = [...new Set(valid.flatMap((i) => [i - 1, i]))].filter((i) => i >= 1).map((i) => ss[i - 1]).join(" ");
+  const strict = verifyField("x", line, buildContext({ window: cited, title: "", outlet: o }, stoplist), opts).filter((v) => ["number", "date"].includes(v.type));
+  const wide = verifyField("x", line, buildContext({ window: near, title, outlet: o }, stoplist), opts).filter((v) => v.type === "name");
+  const gone = new Set(fullCtx ? verifyField("x", line, fullCtx, opts).filter((v) => v.type === "name").map((v) => v.token) : []);
+  const names = wide.filter((v) => gone.has(v.token) || !fullCtx), warnings = wide.filter((v) => !names.includes(v)).map((v) => v.token);
+  const missing = [...strict, ...names];
+  return { ok: !missing.length, ids: valid, text: valid.map((i) => ss[i - 1]), warnings, reason: missing.length ? `cited sentences do not contain ${missing.map((v) => `"${v.token}"`).join(", ")}` : null };
 }
 
 // ---------- RSS cross-check ----------
