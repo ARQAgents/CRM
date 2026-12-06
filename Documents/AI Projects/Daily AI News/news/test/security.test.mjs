@@ -314,7 +314,7 @@ let current;
 async function runCli(args, { env = {}, dir = null, now = NOW, date = DATE } = {}) {
   const d = dir ?? current ?? mkdtempSync(join(tmpdir(), "sec-"));
   const full = [args[0], "--from-fixtures", "--now", now, "--date", date, "--out-dir", join(d, "out"), "--data-dir", join(d, "data"), ...args.slice(1)];
-  const code = await main(full, { quiet: true, env: { OLLAMA_HOST: fake.host, ...env } });
+  const code = await main(full, { quiet: true, env: { OLLAMA_HOST: fake.host, NEWS_PROVIDER: "ollama", ...env } });
   return { code, dir: d };
 }
 const fresh = () => { current = mkdtempSync(join(tmpdir(), "sec-")); return current; };

@@ -15,7 +15,7 @@ Output feeds the existing renderer (schema below). Nothing else.
 - Target 4 stories: 2 global + 2 PH. Hard range 3-5.
 - Total voice ~450 words (intro+bridge+outro ~60; ~85-95 words per story script).
 - If fewer than 2 PH qualify, run 3 global + 1 PH. If 0 PH qualify, run 3 global and flag `ph_gap:true` in the run log. Never pad with weak stories.
-- If fewer than 3 total qualify, produce no episode, exit code 2 with reason. A skipped day beats a bad day.
+- If fewer than 3 total qualify, produce no episode, exit code 2 with reason. Exit 4 = LLM unavailable (or missing key), exit 5 = spend cap reached. A skipped day beats a bad day.
 
 ## Freshness window
 - Default: published within last 30h (covers overnight plus slack for the 7:00 PHT run; gather runs ~5:00 PHT).
@@ -69,7 +69,12 @@ Rules: config-driven list; a dead feed is logged, never fatal; min 3 working fee
 - `figure` is optional; only emit when a number exists in source. Else omit.
 - `why` must be generic reasoning about PH business, no new factual claims.
 - Hard limits enforced by code: tag <= 34, headline <= 110, why <= 120, total words 400-500; truncate never, regenerate instead.
-- Models: default `qwen2.5:3b-instruct` (fits 4GB VRAM), alt `gemma3:4b`; configurable. Sequential calls, one model loaded, timeout per call 120s.
+- Provider (config/llm.json `provider`, or `--provider` / env `NEWS_PROVIDER`): **anthropic (default) = Claude Haiku writer + fact-checker; ollama = local qwen fallback** (the pipeline above, unchanged).
+- Haiku path (decided Dec 2026 after a 40-script test: 44/44 seeded errors caught, ~$0.11): the article window is split into numbered sentences [S1..Sn]. Haiku writes {tag, headline, sentences[{text,cite[]}], why{text,cite[]}} (effort medium); a second Haiku call (effort high) labels every line (headline, each sentence, why) supported / unsupported / distorted against the whole article. The code verifier (numbers, names, dates, figure label, tag, length limits) still runs on the result as a second gate.
+- Attribution: the checker is given the outlet and any wire byline detected in the article (Reuters, AFP, AP, Bloomberg...). A wire reprint is written "According to Reuters, via Rappler". Hedges and qualifiers ("could", "some", "eligible", "apparently", "plans to") must be kept. `why` restates one article fact relevant to business; no advice.
+- Repair per story: any flagged line -> regenerate once with the checker's reasons. Still flagged: `why` -> neutral template (`why_fallback` in config/templates.json, never an unsupported why); flagged sentences are dropped if the script keeps >=3 sentences, sentence 1 (attribution) and the hard minimum word count (65% of target); a flagged headline, or too little left, drops the story and the next candidate is promoted. Every flag, reason and action is recorded in `episode.meta.json` and `run.log.json` (`write.review`).
+- Spend cap (hard): `data/llm-spend.json` (git-ignored) logs every call (tokens x price, date, run id). Before each call, if total + a conservative worst-case estimate would exceed the cap (PHP 50 at 58 PHP/USD = $0.862 for all testing) or the per-run cap ($0.10), the run aborts with exit 5 "spend cap reached". Dry runs count. `news spend` prints the total. Key: `ANTHROPIC_API_KEY` env only, never logged or written.
+- Local models: default `qwen2.5:3b-instruct` (fits 4GB VRAM), alt `gemma3:4b`; configurable. Sequential calls, one model loaded, timeout per call 120s.
 - Language: `lang` from CLI flag, default `taglish`. Taglish = conversational mix, English terms for tech/legal names. `en` = plain English.
 - Optional Haiku fact-check (flag `--factcheck`, off by default): sends script + source text, returns pass/fail per claim. Cost cap ~PHP 3/day; any fail = drop story. Not required for MVP acceptance.
 
@@ -110,5 +115,5 @@ P2: Haiku fact-check, followup detection, Google News fallback.
 - Sentiment, trends, personalization, analytics: dax later, after launch.
 - Auto-translation of non-English sources.
 - Learning/ML ranking; weights stay hand-tuned in config until we have post data.
-- Replacing local LLM with paid API as primary: Haiku is verification only, optional.
+- Local LLM as primary: superseded. Haiku is the primary writer + checker (approved after test); qwen stays as the offline fallback. Testing spend is capped at PHP 50 total.
 - Data privacy: no personal data handled; feeds and public articles only (dara review not needed unless that changes).

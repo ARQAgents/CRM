@@ -203,6 +203,7 @@
     }
   },
   "taglish": {
+    "why_fallback": "Magandang bantayan ito ng mga negosyong gumagamit ng AI.",
     "weekdays": [
       "Linggo",
       "Lunes",
@@ -221,6 +222,7 @@
     "caption_hook_short": "ARQAgents Daily AI News:"
   },
   "en": {
+    "why_fallback": "Worth watching for businesses that use AI tools.",
     "weekdays": [
       "Sunday",
       "Monday",

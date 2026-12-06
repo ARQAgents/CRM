@@ -23,7 +23,7 @@ beforeEach(() => { fake.state.inject = {}; fake.state.calls.length = 0; dir = mk
 const out = (date = DATE, dry = false) => join(dir, "out", date + (dry ? "-dry" : ""));
 const ledgerPath = () => join(dir, "data", "ledger.jsonl");
 const cli = (cmd, flags = [], env = {}) =>
-  main([cmd, "--from-fixtures", "--now", NOW, "--date", DATE, "--out-dir", join(dir, "out"), "--data-dir", join(dir, "data"), ...flags], { quiet: true, env: { OLLAMA_HOST: fake.host, ...env } });
+  main([cmd, "--from-fixtures", "--now", NOW, "--date", DATE, "--out-dir", join(dir, "out"), "--data-dir", join(dir, "data"), ...flags], { quiet: true, env: { OLLAMA_HOST: fake.host, NEWS_PROVIDER: "ollama", ...env } });
 
 test("run: schema-valid episode from 3-5 stories, 400-500 words, caption, ledger", async () => {
   assert.equal(await cli("run"), 0);

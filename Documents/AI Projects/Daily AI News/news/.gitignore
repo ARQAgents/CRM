@@ -1,3 +1,5 @@
 node_modules/
 out/
 data/ledger.jsonl
+data/llm-spend.json
+data/llm-spend.json.tmp

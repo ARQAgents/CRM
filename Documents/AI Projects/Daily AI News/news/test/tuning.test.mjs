@@ -83,7 +83,7 @@ beforeEach(() => { fake.state.inject = {}; fake.state.calls.length = 0; });
 
 async function run(extra = []) {
   const d = mkdtempSync(join(tmpdir(), "tune-"));
-  const code = await main(["run", "--from-fixtures", "--now", NOW, "--date", DATE, "--dry-run", "--out-dir", join(d, "out"), "--data-dir", join(d, "data"), ...extra], { quiet: true, env: { OLLAMA_HOST: fake.host } });
+  const code = await main(["run", "--from-fixtures", "--now", NOW, "--date", DATE, "--dry-run", "--out-dir", join(d, "out"), "--data-dir", join(d, "data"), ...extra], { quiet: true, env: { OLLAMA_HOST: fake.host, NEWS_PROVIDER: "ollama" } });
   const dir = join(d, "out", DATE + "-dry");
   return { code, dir, log: JSON.parse(readFileSync(join(dir, "run.log.json"), "utf8")) };
 }

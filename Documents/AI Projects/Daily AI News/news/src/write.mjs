@@ -11,6 +11,7 @@ import { assemble } from "./assemble.mjs";
 import { readLedger, commitEpisode, dropDrafted, hasEpisodeRows, hasPublishedRows } from "./ledger.mjs";
 import { ExitError, EXIT } from "./exit-codes.mjs";
 import { writeJson } from "./gather.mjs";
+import { processStoryHaiku } from "./haiku.mjs";
 
 const FIXED_NON_STORY_WORDS = 60;
 
@@ -88,6 +89,8 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
   const t0 = Date.now();
   const g = JSON.parse(readFileSync(join(paths.outDir, "gather.json"), "utf8"));
   const date = g.date;
+  llm.beginRun?.(g.run_id);
+  const story = llm.kind === "anthropic" ? processStoryHaiku : processStory;
 
   const pool = [...g.shortlist, ...g.reserves];
   const byId = new Map(pool.map((c) => [c.id, c]));
@@ -101,7 +104,7 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
     if (!todo.length) break;
     for (const c of todo) {
       log.info(`writing: [${c.region}] ${c.primary.title}`);
-      const r = await processStory(byId.get(c.id), { llm, cfg, args, log, bandTarget });
+      const r = await story(byId.get(c.id), { llm, cfg, args, log, bandTarget });
       results.set(c.id, r);
       if (!r.ok) log.warn(`dropped ${c.id} (${r.reason}): ${c.primary.title}`);
       llmFails = !r.ok && /^llm_(http|timeout)$/.test(r.reason) ? llmFails + 1 : 0;
@@ -111,7 +114,9 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
 
   const drops = [...results].filter(([, r]) => !r.ok).map(([id, r]) => ({ id, title: byId.get(id).primary.title, reason: r.reason, ...r.detail }));
   const stories = sel.picks.map((c) => results.get(c.id).story);
-  const writeLog = { model: llm.model, n_target: args.n, band_target_words: bandTarget, picked: stories.length, ph_gap: sel.ph_gap, no_actionable: sel.no_actionable, verify_failures: drops.filter((d) => d.reason === "verify_failed").length, drops, ms: Date.now() - t0 };
+  const writeLog = { model: llm.model, n_target: args.n, band_target_words: bandTarget, picked: stories.length, ph_gap: sel.ph_gap, no_actionable: sel.no_actionable, verify_failures: drops.filter((d) => d.reason === "verify_failed").length, drops,
+    review: [...results].filter(([, r]) => r.review).map(([id, r]) => ({ id, title: byId.get(id).primary.title, outcome: r.ok ? "kept" : r.reason, ...r.review })),
+    ...(llm.spend ? { spend: llm.spend.summary() } : {}), ms: Date.now() - t0 };
   const mergeRunLog = (extra) => {
     const p = join(paths.outDir, "run.log.json");
     const cur = existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : {};
@@ -132,7 +137,7 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
   const capBans = banViolations(caption.split("\n").filter((l) => l.startsWith("•")).join("\n"));
   if (capBans.length) throw new Error(`caption failed output bans: ${capBans[0].token}`);
   const meta = {
-    run_id: g.run_id, date, lang: args.lang, model: llm.model, ph_gap: sel.ph_gap, words, warnings,
+    run_id: g.run_id, date, lang: args.lang, model: llm.model, provider: llm.kind ?? "ollama", ...(llm.spend ? { spend: llm.spend.summary() } : {}), ph_gap: sel.ph_gap, words, warnings,
     stories: stories.map((s) => {
       const c = byId.get(s.id);
       const visible = looseNorm(c.window_text);
@@ -140,7 +145,7 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
         id: s.id, region: s.region, outlet: c.primary.outlet, url: c.primary.url, source_urls: c.members.map((m) => m.url),
         single_source: c.single_source === true, text_via: c.primary.via,
         claims: s.claims.map((q) => ({ quote: q, visible: visible.includes(looseNorm(q)) })),
-        regenerated: s.regenerated, text_status: c.text_status, ledger_id: s.id,
+        regenerated: s.regenerated, ...(s.review ? { review: s.review } : {}), text_status: c.text_status, ledger_id: s.id,
       };
     }),
   };

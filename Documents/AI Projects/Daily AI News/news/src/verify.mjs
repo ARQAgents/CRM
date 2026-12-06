@@ -93,12 +93,12 @@ export function verifyField(field, text, ctx, { noDigits = false } = {}) {
 
 // Whole story output. band = {target}: hard window is +-35%, soft (regenerate-preferred) is +-12%.
 // The tag is not free text: it must be one of the code-owned `tags` (config/templates.json).
-export function verifyStory(out, ctx, { target, tags }) {
+export function verifyStory(out, ctx, { target, tags, whyFacts = false }) {
   const hard = [], soft = [];
   for (const k of ["tag", "headline", "script", "why"]) {
     if (typeof out?.[k] !== "string" || !out[k].trim()) { hard.push({ field: k, type: "missing", token: k }); continue; }
     if (k === "tag") { if (!tags.includes(out.tag)) hard.push({ field: "tag", type: "tag", token: out.tag.slice(0, 40) }); continue; }
-    hard.push(...verifyField(k, out[k], ctx, { noDigits: k === "why" }));
+    hard.push(...verifyField(k, out[k], ctx, { noDigits: k === "why" && !whyFacts }));
     if (LIMITS[k] && out[k].length > LIMITS[k]) hard.push({ field: k, type: "length", token: `${out[k].length} chars, max ${LIMITS[k]}` });
   }
   if (typeof out?.script === "string") {
