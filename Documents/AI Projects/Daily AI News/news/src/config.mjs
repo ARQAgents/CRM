@@ -15,6 +15,7 @@ export function loadConfig({ env = process.env, profile = "acer", fixturesDir = 
     llm: read(dir, "llm"),
     templates: read(dir, "templates"),
     stoplist: read(dir, "stoplist"),
+    legal: read(dir, "legal"),
   };
   const prov = provider ?? env.NEWS_PROVIDER ?? cfg.llm.provider;
   if (!["anthropic", "ollama"].includes(prov)) throw new Error(`unknown provider "${prov}" (anthropic|ollama)`);

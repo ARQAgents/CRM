@@ -1,42 +1,101 @@
-// Persistent LLM spend ledger (data/llm-spend.json). Every paid call is recorded; the cap is checked BEFORE each call.
-import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } from "node:fs";
+// Persistent LLM spend ledger (data/llm-spend.json). Fails CLOSED: anything odd about the ledger is exit 5, never "$0 spent".
+// reserve() books the worst-case cost of a call under a lock BEFORE the request; record() settles it with the real cost.
+// A call that threw, or returned no usage, stays booked at its worst case. A crashed process leaves its reservation booked.
+import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, openSync, writeSync, closeSync, unlinkSync, statSync } from "node:fs";
 import { dirname } from "node:path";
+import { randomBytes } from "node:crypto";
 import { ExitError, EXIT } from "./exit-codes.mjs";
 
 const round6 = (x) => Math.round(x * 1e6) / 1e6;
+const LOCK_STALE_MS = 30_000, LOCK_WAIT_MS = 10_000;
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const closed = (why) => new ExitError(EXIT.SPEND_CAP, `spend ledger unusable, refusing to spend (fail closed): ${why}`);
+// data/llm-spend.json -> data/llm-spend.init: written with the first ledger, so a ledger deleted later is detected
+const sentinelOf = (path) => `${path.replace(/\.json$/, "")}.init`;
 
 export function readSpend(path) {
-  if (!existsSync(path)) return { entries: [] };
-  const j = JSON.parse(readFileSync(path, "utf8"));
-  return { entries: Array.isArray(j.entries) ? j.entries : [] };
+  if (!existsSync(path)) {
+    if (existsSync(sentinelOf(path))) throw closed(`${path} is missing although it was created before. Restore it from backup (deleting ${sentinelOf(path)} too resets the cap on purpose)`);
+    return { entries: [] }; // first-ever run
+  }
+  let j;
+  try { j = JSON.parse(readFileSync(path, "utf8")); } catch { throw closed(`${path} is not valid JSON`); }
+  if (!j || typeof j !== "object" || !Array.isArray(j.entries)) throw closed(`${path} must be {"entries": [...]}`);
+  for (const e of j.entries) {
+    if (!e || typeof e !== "object" || !Number.isFinite(e.usd) || e.usd < 0) throw closed(`${path} has an entry with a missing, negative or non-finite usd`);
+  }
+  return { entries: j.entries };
 }
 
 export const totalUsd = (entries) => round6(entries.reduce((a, e) => a + (Number(e.usd) || 0), 0));
 
+function withLock(path, fn) {
+  mkdirSync(dirname(path), { recursive: true });
+  const lock = `${path}.lock`, deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try { const fd = openSync(lock, "wx"); writeSync(fd, `${process.pid} ${Date.now()}`); closeSync(fd); break; }
+    catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      let age;
+      try { age = Date.now() - statSync(lock).mtimeMs; } catch { continue; } // vanished: retry
+      if (age > LOCK_STALE_MS) { try { unlinkSync(lock); } catch { /* another process got it */ } continue; }
+      if (Date.now() > deadline) throw closed(`${lock} is held by another run`);
+      sleep(25);
+    }
+  }
+  try { return fn(); } finally { try { unlinkSync(lock); } catch { /* already gone */ } }
+}
+
 export function createSpend({ path, capUsd, runCapUsd, phpPerUsd, date, runId = "unassigned" }) {
   let run = runId;
+  const proc = randomBytes(6).toString("hex"); // one process = one run for the per-run cap; gather.json's run_id is only a label
+  const open = []; // tickets reserved by this process and not yet settled
   const fmt = (usd) => `$${usd.toFixed(4)} (PHP ${(usd * phpPerUsd).toFixed(2)})`;
   const refuse = (why) => new ExitError(EXIT.SPEND_CAP, `spend cap reached: ${why}`);
+  const save = (entries) => {
+    const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ entries }, null, 1));
+    for (let i = 0; ; i++) { // Windows: a scanner/indexer holding the target briefly makes the rename fail with EPERM/EBUSY
+      try { renameSync(tmp, path); break; } catch (e) { if (!["EPERM", "EBUSY", "EACCES"].includes(e.code) || i >= 60) throw e; sleep(20); }
+    }
+    if (!existsSync(sentinelOf(path))) writeFileSync(sentinelOf(path), `ledger created ${new Date().toISOString()}\n`);
+  };
+  const mine = (entries) => entries.filter((e) => e.proc === proc);
+
   return {
     setRun(id) { run = id; },
-    // Throws ExitError(SPEND_CAP) if this call, at its conservative worst-case cost, could pass either cap.
+    // Books `estUsd` (the call's worst case) or throws ExitError(SPEND_CAP). Returns the ticket to settle with record().
     reserve(estUsd) {
-      const entries = readSpend(path).entries;
-      const total = totalUsd(entries), runTotal = totalUsd(entries.filter((e) => e.run_id === run));
-      if (total + estUsd > capUsd) throw refuse(`total ${fmt(total)} + next call up to ${fmt(estUsd)} exceeds cap ${fmt(capUsd)}`);
-      if (runTotal + estUsd > runCapUsd) throw refuse(`this run ${fmt(runTotal)} + next call up to ${fmt(estUsd)} exceeds per-run cap ${fmt(runCapUsd)}`);
+      if (!Number.isFinite(estUsd) || estUsd < 0) throw closed("bad cost estimate");
+      return withLock(path, () => {
+        const { entries } = readSpend(path);
+        const total = totalUsd(entries), runTotal = totalUsd(mine(entries));
+        if (total + estUsd > capUsd) throw refuse(`total ${fmt(total)} + next call up to ${fmt(estUsd)} exceeds cap ${fmt(capUsd)}`);
+        if (runTotal + estUsd > runCapUsd) throw refuse(`this run ${fmt(runTotal)} + next call up to ${fmt(estUsd)} exceeds per-run cap ${fmt(runCapUsd)}`);
+        const ticket = randomBytes(5).toString("hex");
+        entries.push({ ts: new Date().toISOString(), date, run_id: run, proc, ticket, pending: true, kind: "reserved", usd: round6(estUsd) });
+        save(entries);
+        open.push(ticket);
+        return ticket;
+      });
     },
-    record({ kind, model, tokensIn, tokensOut, usd }) {
-      const { entries } = readSpend(path);
-      entries.push({ ts: new Date().toISOString(), date, run_id: run, kind, model, tokens_in: tokensIn, tokens_out: tokensOut, usd: round6(usd) });
-      mkdirSync(dirname(path), { recursive: true });
-      const tmp = `${path}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ entries }, null, 1));
-      renameSync(tmp, path);
+    // Settle a reservation. usd null/non-finite/negative (call threw, no usage) keeps the reserved worst case.
+    record({ ticket, kind, model, tokensIn = null, tokensOut = null, usd = null }) {
+      const t = ticket ?? open[open.length - 1];
+      withLock(path, () => {
+        const { entries } = readSpend(path);
+        const i = t ? entries.findIndex((e) => e.ticket === t) : -1;
+        const known = Number.isFinite(usd) && usd >= 0;
+        const row = { ts: new Date().toISOString(), date, run_id: run, proc, kind, model, tokens_in: tokensIn, tokens_out: tokensOut, usd: round6(known ? usd : i >= 0 ? entries[i].usd : 0), ...(known ? {} : { worst_case: true }) };
+        if (i >= 0) entries[i] = row; else entries.push(row);
+        save(entries);
+      });
+      const k = open.indexOf(t);
+      if (k >= 0) open.splice(k, 1);
     },
     summary() {
       const entries = readSpend(path).entries;
-      const total = totalUsd(entries), runTotal = totalUsd(entries.filter((e) => e.run_id === run));
+      const total = totalUsd(entries), runTotal = totalUsd(mine(entries));
       return { run_id: run, run_usd: runTotal, total_usd: total, cap_usd: round6(capUsd), calls: entries.length, total_php: round6(total * phpPerUsd), cap_php: round6(capUsd * phpPerUsd) };
     },
     format() { const s = this.summary(); return `spend: this run ${fmt(s.run_usd)}, total ${fmt(s.total_usd)} of cap ${fmt(s.cap_usd)}`; },

@@ -17,6 +17,12 @@ mismo talaga halos higit kulang sapat lalo lalong medyo parang tulad gaya nasa n
 sa'yo sayo kanino ilang ilan bilang tulad kapwa kapuwa sarili aming namin ating kanilang kanyang inyong iyong
 dagdag bawas tama mali totoo hindi tiyak marahil aba naku hay sige tara`.split(/\s+/).filter(Boolean));
 
+// True if the sentence starting at `from` has 2+ Tagalog function words (so it is Taglish prose, not an English headline).
+export function tagalogSentence(text, from) {
+  const s = text.slice(from).split(/[.!?]/)[0];
+  return (s.toLowerCase().match(/[a-zñ]+/g) ?? []).filter((w) => TL.has(w)).length >= 2;
+}
+
 // Tagalog roots that verbs and nouns are built from (yari -> nangyari, lunsad -> inilunsad).
 const ROOTS = new Set(`yari labas lunsad bigay sabi kita gawa usap basa sulat bili benta tulong hanap simula tapos laki taas baba handa ayos pasok alis dating balik
 tanggap tanggi ulat sunod hintay hatid dala kuha bayad utang ipon gastos tipid mura mahal bilis bagal dami hirap dali lakas hina tiwala takot galit saya lungkot
@@ -56,5 +62,27 @@ function derivedRest(r, depth) {
 // Capitalized names (Marcos, Duterte) match nothing here, so they still have to appear in the source.
 export function isTagalogWord(w) {
   if (!/^[a-zñ'’-]+$/.test(w)) return false;
-  return TL.has(w) || derivedRest(w, 0);
+  return TL.has(w) || derivedRest(w, 0) || tagalogMorphology(w);
 }
+
+// Long verb forms whose root is not in the list: mag-/nag-/pag- + long stem (Magpapakilala), or an -in-/-um- infix with
+// reduplication (Sinusuportahan, kumakain). Length floors keep short foreign names (Nagoya, Singapore, Binance) out.
+function tagalogMorphology(w) {
+  if (w.length >= 10 && /^(?:mag|nag|pag|pinag|ipag|ipina|pina|magpa|nagpa|makapag|nakapag|nakipag|makipag|mapag|napag)[a-zñ]{5,}$/.test(w) && !/[cfjqvxz]/.test(w)) return true;
+  return w.length >= 8 && /^[^aeiou](?:um|in)([aeiou])[^aeiou]\1[a-zñ]{2,}$/.test(w);
+}
+
+// Tagalog affixes that stand alone before a hyphen: "Nag-sign", "Mag-aral", "I-label".
+export const TL_HYPHEN_AFFIXES = new Set("mag nag pag pinag ipag ipa ipina pina magpa nagpa ma na i ika mang nang pang maki naki paki mapag napag um in pa ka".split(" "));
+
+// Acronym <-> expansion: the source using either form licenses the other (lowercase, normalized).
+export const ACRONYMS = {
+  CEO: ["chief executive officer"], CFO: ["chief financial officer"], CTO: ["chief technology officer"], COO: ["chief operating officer"],
+  AI: ["artificial intelligence"], US: ["united states", "u.s."], EU: ["european union"], UK: ["united kingdom"], UN: ["united nations"],
+  PH: ["philippines", "pilipinas"], BSP: ["bangko sentral ng pilipinas"], DICT: ["department of information and communications technology"],
+  DTI: ["department of trade and industry"], SEC: ["securities and exchange commission"], NPC: ["national privacy commission"],
+  DOE: ["department of energy"], ERC: ["energy regulatory commission"], PEZA: ["philippine economic zone authority"],
+  DOST: ["department of science and technology"], BOI: ["board of investments"], GDP: ["gross domestic product"],
+  BPO: ["business process outsourcing"], IPO: ["initial public offering"], SME: ["small and medium enterprises"],
+  MSME: ["micro, small and medium enterprises"], FTC: ["federal trade commission"], DOJ: ["department of justice"], IT: ["information technology"],
+};

@@ -8,6 +8,8 @@
     "price_out_per_mtok": 0.50,
     "max_tokens": 4000,
     "timeout_ms": 120000,
+    "retries": 2,
+    "retry_delay_ms": 800,
     "cap_php": 50,
     "php_per_usd": 58,
     "run_cap_usd": 0.10

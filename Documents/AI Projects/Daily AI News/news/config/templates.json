@@ -219,7 +219,9 @@
     "outro": "Yan muna for today. Kung nakatulong ito, i-follow ang ARQAgents page at i-share sa kaibigan mong may negosyo. Balik kami bukas, 7 AM, para sa susunod na AI news. Salamat, at productive na araw sa inyo!",
     "caption_hook": "Daily AI News ng ARQAgents, {month} {day}:",
     "caption_hashtags": "#AINews #PHBusiness #ARQAgents",
-    "caption_hook_short": "ARQAgents Daily AI News:"
+    "caption_hook_short": "ARQAgents Daily AI News:",
+    "caption_sources": "Mga source: {sources}",
+    "caption_disclaimer": "AI-assisted na buod. I-verify sa orihinal na source."
   },
   "en": {
     "why_fallback": "Worth watching for businesses that use AI tools.",
@@ -238,6 +240,8 @@
     "outro": "That is all for today. If this helped, follow the ARQAgents page and share it with a friend who runs a business. We are back tomorrow at 7 AM with the next AI news. Thank you, and have a productive day!",
     "caption_hook": "ARQAgents Daily AI News, {month} {day}:",
     "caption_hashtags": "#AINews #PHBusiness #ARQAgents",
-    "caption_hook_short": "ARQAgents Daily AI News:"
+    "caption_hook_short": "ARQAgents Daily AI News:",
+    "caption_sources": "Sources: {sources}",
+    "caption_disclaimer": "AI-assisted summary. Verify at the source."
   }
 }

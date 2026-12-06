@@ -13,7 +13,8 @@ function dateParts(date, tpl) {
 }
 
 // stories: verified story objects {region, tag, headline, script, why, figure?, sources}. Returns {episode, caption, words, warnings}.
-export function assemble({ date, lang, stories, templates }) {
+// enforceMin: an episode under the 400-word target is an error (err.tooShort) instead of a warning.
+export function assemble({ date, lang, stories, templates, enforceMin = false }) {
   const tpl = templates[lang];
   if (!tpl) throw new Error(`no templates for lang "${lang}"`);
   const global = stories.filter((s) => s.region === "global"), ph = stories.filter((s) => s.region === "ph");
@@ -31,11 +32,17 @@ export function assemble({ date, lang, stories, templates }) {
   const warnings = [];
   const wc = { intro: countWords(episode.intro), bridge: episode.bridge ? countWords(episode.bridge) : 0, outro: countWords(episode.outro), stories: ordered.map((s) => countWords(s.script)) };
   wc.total = wc.intro + wc.bridge + wc.outro + wc.stories.reduce((a, b) => a + b, 0);
+  if (enforceMin && wc.total < WORDS.min) throw Object.assign(new Error(`episode has ${wc.total} spoken words, below the ${WORDS.min} minimum`), { tooShort: true, total: wc.total });
   if (wc.total < WORDS.hardMin || wc.total > WORDS.hardMax) throw new Error(`episode has ${wc.total} spoken words, hard limits ${WORDS.hardMin}-${WORDS.hardMax}`);
   if (wc.total < WORDS.min || wc.total > WORDS.max) warnings.push(`episode words ${wc.total} outside target ${WORDS.min}-${WORDS.max}`);
 
   // every story gets a bullet. Too long for 600 chars: shorter hook first, then the longest headlines fall back to their tags.
-  const build = (hook, lines) => `${hook}\n\n${lines.map((l) => `• ${l}`).join("\n")}\n\n${tpl.caption_hashtags}\n`;
+  // legal footer: source outlets + the AI-assisted disclaimer (links go in sources.txt)
+  const outlets = [...new Set(ordered.map((s) => s.sources[0]))];
+  const build = (hook, lines) => {
+    const credit = tpl.caption_sources && outlets.length ? `${tpl.caption_sources.replace("{sources}", outlets.join(", "))}\n` : "";
+    return `${hook}\n\n${lines.map((l) => `• ${l}`).join("\n")}\n\n${credit}${tpl.caption_disclaimer ? `${tpl.caption_disclaimer}\n\n` : ""}${tpl.caption_hashtags}\n`;
+  };
   const lines = ordered.map((s) => s.headline);
   let hook = fill(tpl.caption_hook, d);
   let caption = build(hook, lines);
@@ -47,6 +54,7 @@ export function assemble({ date, lang, stories, templates }) {
     lines[k] = ordered[k].tag;
     caption = build(hook, lines);
   }
+  while (caption.length > CAPTION_MAX && outlets.length > 1) { outlets.pop(); caption = build(hook, lines); } // extra credits stay in sources.txt
   if (caption.length > CAPTION_MAX) throw new Error(`caption is ${caption.length} chars, max ${CAPTION_MAX}`);
   return { episode, caption, words: wc, warnings };
 }

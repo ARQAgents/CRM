@@ -4,7 +4,7 @@
 // The human approval gate (and the optional Haiku --factcheck) cover that.
 import { norm, sanitize, parseNumbers, parseWordNumbers, parseDates, blankSpans, scanWords, MULT_WORDS } from "./text.mjs";
 import { banViolations } from "./bans.mjs";
-import { isEnglishWord, isTagalogWord } from "./lexicon.mjs";
+import { isEnglishWord, isTagalogWord, tagalogSentence, TL_HYPHEN_AFFIXES, ACRONYMS } from "./lexicon.mjs";
 
 export const countWords = (s) => (String(s).match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu) ?? []).length;
 const wordSet = (s) => new Set(norm(s).match(/[\p{L}\p{N}]+/gu) ?? []);
@@ -25,12 +25,21 @@ export function buildContext({ window, title, outlet = "", quotes = null }, stop
   const raw = sanitize(`${title}\n${window}`);
   const blanked = blankSpans(raw, parseDates(raw)); // a date's digits must not license other numbers
   const nb = norm(blanked);
+  const tokens = new Set([...wordSet(raw), ...wordSet(outlet)]);
+  const srcAcr = new Set(scanWords(raw).filter((w) => w.kind === "acr").map((w) => w.word));
+  // either form of an acronym in the source licenses the other (CEO <-> Chief Executive Officer)
+  const nraw = norm(raw);
+  for (const [a, exps] of Object.entries(ACRONYMS)) {
+    const found = exps.filter((e) => nraw.includes(e));
+    if (srcAcr.has(a)) exps.forEach((e) => wordSet(e).forEach((x) => tokens.add(x)));
+    else if (found.length) srcAcr.add(a);
+  }
   return {
-    tokens: new Set([...wordSet(raw), ...wordSet(outlet)]),
+    tokens,
     numbers: [...parseNumbers(nb), ...parseWordNumbers(nb)],
     dates: parseDates(raw),
     mult: new Set(nb.match(MULT_WORDS) ?? []),
-    srcAcr: new Set(scanWords(raw).filter((w) => w.kind === "acr").map((w) => w.word)),
+    srcAcr,
     claimText: norm(quotes ? quotes.join(" ") : raw),
     quotes: quotes ?? [],
     outlet: sanitize(outlet),
@@ -40,7 +49,7 @@ export function buildContext({ window, title, outlet = "", quotes = null }, stop
   };
 }
 
-const sameNumber = (o, s) => o.value === s.value && o.pct === s.pct && o.cur === s.cur && (!o.unit || s.unit === o.unit);
+export const sameNumber = (o, s) => o.value === s.value && o.pct === s.pct && o.cur === s.cur && (!o.unit || s.unit === o.unit);
 const exempt = (w) => w.value <= 10 && !w.scale && !w.pct && !w.cur && !w.unit;
 
 // Violations for one text field. Each: {field, type, token}.
@@ -69,7 +78,9 @@ export function verifyField(field, text, ctx, { noDigits = false } = {}) {
   }
 
   // Names. Capitalized words mid-sentence must come from the source; sentence-initial ones may also be stoplist words.
-  for (const w of scanWords(b)) {
+  const words = scanWords(b);
+  const midCap = new Set(words.filter((w) => w.kind === "cap" && !w.start).map((w) => w.norm)); // capitalized mid-sentence = used as a name
+  for (const w of words) {
     if (w.kind === "low") continue;
     if (/^\d+(k|m|b|bn|mn|t)$/i.test(w.word)) continue; // "5B": the number rule checks it
     const n = w.norm;
@@ -77,6 +88,9 @@ export function verifyField(field, text, ctx, { noDigits = false } = {}) {
     if (ctx.tokens.has(n) || ctx.allow.has(n)) continue;
     if (w.kind === "cap") {
       if (w.start && ctx.stop.has(n)) continue;
+      if (w.hy && TL_HYPHEN_AFFIXES.has(n)) continue; // "Nag-sign", "Mag-aral"
+      // a brand-like opener of a Taglish sentence ("Target ng ...") is not a name unless used as one mid-sentence
+      if (w.start && !midCap.has(n) && ctx.brand.has(n) && (isEnglishWord(n) || isTagalogWord(n)) && tagalogSentence(b, w.i)) continue;
       // Title-Case ordinary words ("Update", "Nangyari") are not names; brand/person/place words stay checked
       if (!ctx.brand.has(n) && (isEnglishWord(n) || isTagalogWord(n))) continue;
     }

@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync, renameSync, existsSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, existsSync, rmSync, mkdirSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { extractMessages, writeMessages, repairWhyMessages } from "./llm/prompts.mjs";
 import { EXTRACT_SCHEMA, WHY_SCHEMA, writeSchema, normalizeExtract, normalizeWrite } from "./llm/schemas.mjs";
@@ -84,32 +85,67 @@ async function processStory(c, { llm, cfg, args, log, bandTarget }) {
 }
 
 const stage = (path, data) => { const tmp = `${path}.tmp`; writeFileSync(tmp, data); return () => renameSync(tmp, path); };
+const sha256 = (s) => createHash("sha256").update(s).digest("hex");
+
+// sources.txt: the links the approver (and the caption's readers) need; the caption itself stays link-free.
+export function sourcesText({ date, items }) {
+  const out = [`ARQAgents Daily AI News ${date}: sources`, "AI-assisted summaries. Verify at the source.", ""];
+  items.forEach((s, i) => {
+    out.push(`${i + 1}. ${s.headline}`, ...s.links.map((l) => `   ${l.outlet}: ${l.url}`), "");
+  });
+  return `${out.join("\n")}`;
+}
 
 export async function writeStage({ cfg, args, log, paths, llm }) {
   const t0 = Date.now();
   const g = JSON.parse(readFileSync(join(paths.outDir, "gather.json"), "utf8"));
   const date = g.date;
   llm.beginRun?.(g.run_id);
-  const story = llm.kind === "anthropic" ? processStoryHaiku : processStory;
+  const haiku = llm.kind === "anthropic";
+  const story = haiku ? processStoryHaiku : processStory;
+  // a failed re-run must not leave the previous attempt's episode looking current
+  const cleanStale = () => {
+    if (!args.force || args.dryRun) return;
+    for (const f of ["episode.json", "caption.txt", "episode.meta.json", "sources.txt"]) rmSync(join(paths.outDir, f), { force: true });
+    rmSync(join(paths.outDir, "sources"), { recursive: true, force: true });
+    dropDrafted(paths.ledger, date);
+  };
 
   const pool = [...g.shortlist, ...g.reserves];
   const byId = new Map(pool.map((c) => [c.id, c]));
-  const bandTarget = Math.round((450 - FIXED_NON_STORY_WORDS) / args.n);
+  const targetFor = (n) => Math.round((450 - FIXED_NON_STORY_WORDS) / n);
+  let bandTarget = targetFor(args.n);
   const results = new Map();
   let sel, llmFails = 0;
-  for (;;) {
-    const live = pool.filter((c) => results.get(c.id)?.ok !== false).map((c) => ({ ...c, actionable: results.get(c.id)?.story?.actionable ?? c.actionable }));
-    sel = pickEpisode(live, args.n);
-    const todo = sel.picks.filter((c) => !results.has(c.id));
-    if (!todo.length) break;
-    for (const c of todo) {
-      log.info(`writing: [${c.region}] ${c.primary.title}`);
-      const r = await story(byId.get(c.id), { llm, cfg, args, log, bandTarget });
-      results.set(c.id, r);
-      if (!r.ok) log.warn(`dropped ${c.id} (${r.reason}): ${c.primary.title}`);
-      llmFails = !r.ok && /^llm_(http|timeout)$/.test(r.reason) ? llmFails + 1 : 0;
-      if (llmFails >= 3) throw new ExitError(EXIT.LLM_UNAVAILABLE, "LLM stopped responding (3 consecutive failures)");
+  const pickAndWrite = async () => {
+    for (;;) {
+      const live = pool.filter((c) => results.get(c.id)?.ok !== false).map((c) => ({ ...c, actionable: results.get(c.id)?.story?.actionable ?? c.actionable }));
+      sel = pickEpisode(live, args.n);
+      const todo = sel.picks.filter((c) => !results.has(c.id));
+      if (!todo.length) break;
+      for (const c of todo) {
+        log.info(`writing: [${c.region}] ${c.primary.title}`);
+        const r = await story(byId.get(c.id), { llm, cfg, args, log, bandTarget });
+        results.set(c.id, r);
+        if (!r.ok) log.warn(`dropped ${c.id} (${r.reason}): ${c.primary.title}`);
+        llmFails = !r.ok && /^llm_(http|timeout)$/.test(r.reason) ? llmFails + 1 : 0;
+        if (llmFails >= 3) throw new ExitError(EXIT.LLM_UNAVAILABLE, "LLM stopped responding (3 consecutive failures)");
+      }
     }
+  };
+  try {
+    await pickAndWrite();
+    // Drops left fewer stories than planned and no reserve could replace them: the survivors were written for a longer
+    // episode, so the total would fall under the 400-word floor. Rewrite them once, targeted at the real count.
+    if (haiku && sel.picks.length >= 3 && sel.picks.length < args.n) {
+      bandTarget = targetFor(sel.picks.length);
+      log.warn(`only ${sel.picks.length} of ${args.n} stories survived; rewriting them for ${bandTarget} words each to keep the episode length`);
+      for (const [id, r] of [...results]) if (r.ok) results.delete(id);
+      await pickAndWrite();
+    }
+  } catch (e) {
+    if (e instanceof ExitError && e.code === EXIT.SPEND_CAP) cleanStale();
+    throw e;
   }
 
   const drops = [...results].filter(([, r]) => !r.ok).map(([id, r]) => ({ id, title: byId.get(id).primary.title, reason: r.reason, ...r.detail }));
@@ -124,18 +160,23 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
   };
 
   if (stories.length < 3) {
-    if (args.force && !args.dryRun) {
-      // a failed re-run must not leave the previous attempt's episode looking current
-      for (const f of ["episode.json", "caption.txt", "episode.meta.json"]) rmSync(join(paths.outDir, f), { force: true });
-      dropDrafted(paths.ledger, date);
-    }
+    cleanStale();
     mergeRunLog({ result: "too_few_stories" });
     throw new ExitError(EXIT.TOO_FEW_STORIES, `only ${stories.length} verified stories (need 3); no episode written`);
   }
 
-  const { episode, caption, words, warnings } = assemble({ date, lang: args.lang, stories, templates: cfg.templates });
+  let assembled;
+  try { assembled = assemble({ date, lang: args.lang, stories, templates: cfg.templates, enforceMin: haiku }); } catch (e) {
+    if (!e.tooShort) throw e;
+    cleanStale();
+    mergeRunLog({ result: "too_short", words: e.total });
+    throw new ExitError(EXIT.TOO_FEW_STORIES, `episode is only ${e.total} spoken words (need 400-500) with ${stories.length} stories; no episode written`);
+  }
+  const { episode, caption, words, warnings } = assembled;
   const capBans = banViolations(caption.split("\n").filter((l) => l.startsWith("•")).join("\n"));
   if (capBans.length) throw new Error(`caption failed output bans: ${capBans[0].token}`);
+
+  const links = (c) => { const seen = new Set(); return [{ outlet: c.primary.outlet, url: c.primary.url }, ...c.members.filter((m) => m.tier < 3).map((m) => ({ outlet: m.outlet, url: m.url }))].filter((l) => l.url && !seen.has(l.url) && seen.add(l.url)); };
   const meta = {
     run_id: g.run_id, date, lang: args.lang, model: llm.model, provider: llm.kind ?? "ollama", ...(llm.spend ? { spend: llm.spend.summary() } : {}), ph_gap: sel.ph_gap, words, warnings,
     stories: stories.map((s) => {
@@ -146,11 +187,25 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
         single_source: c.single_source === true, text_via: c.primary.via,
         claims: s.claims.map((q) => ({ quote: q, visible: visible.includes(looseNorm(q)) })),
         regenerated: s.regenerated, ...(s.review ? { review: s.review } : {}), text_status: c.text_status, ledger_id: s.id,
+        // legal evidence for the approval gate (Haiku path)
+        ...(s.lines ? { lines: s.lines, named: s.named, copy_overlap: s.copy_overlap, wire: s.review?.wire ?? null, wire_evidence: s.wire_evidence, allegation: s.allegation === true, red: s.red === true, ...(s.allegation_detail ? { allegation_detail: s.allegation_detail } : {}), source_archive: `sources/${s.id}.json` } : {}),
       };
     }),
+    dropped: [...results].filter(([, r]) => !r.ok).map(([id, r]) => ({ id, title: byId.get(id).primary.title, reason: r.reason, flags: r.review?.flags ?? [], actions: r.review?.actions ?? [], ...(r.review?.allegation ? { allegation: r.review.allegation } : {}), ...(r.review?.rss_check ? { rss_check: r.review.rss_check } : {}) })),
   };
+
+  // evidence of good faith: the exact source text each kept story was written from
+  const srcDir = join(paths.outDir, "sources");
+  rmSync(srcDir, { recursive: true, force: true });
+  mkdirSync(srcDir, { recursive: true });
+  const archive = stories.map((s) => {
+    const c = byId.get(s.id);
+    return stage(join(srcDir, `${s.id}.json`), JSON.stringify({ id: s.id, url: c.primary.url, outlet: c.primary.outlet, title: c.primary.title, fetched_at: c.fetched_at ?? g.now, sha256: sha256(c.window_text), text_via: c.primary.via, rss: { title: c.primary.title, summary: c.primary.summary ?? "" }, members: c.members.map((m) => ({ outlet: m.outlet, url: m.url, title: m.title })), window_text: c.window_text }, null, 2));
+  });
+  const ordered = [...stories.filter((s) => s.region === "global"), ...stories.filter((s) => s.region === "ph")]; // episode order
+  const sourcesTxt = sourcesText({ date, items: ordered.map((s) => ({ headline: s.headline, links: links(byId.get(s.id)) })) });
   // everything staged first; episode.json is renamed LAST among the outputs, the ledger after it
-  const commit = [stage(join(paths.outDir, "caption.txt"), caption), stage(join(paths.outDir, "episode.meta.json"), JSON.stringify(meta, null, 2)), stage(join(paths.outDir, "episode.json"), JSON.stringify(episode, null, 2))];
+  const commit = [...archive, stage(join(paths.outDir, "caption.txt"), caption), stage(join(paths.outDir, "sources.txt"), sourcesTxt), stage(join(paths.outDir, "episode.meta.json"), JSON.stringify(meta, null, 2)), stage(join(paths.outDir, "episode.json"), JSON.stringify(episode, null, 2))];
   commit.forEach((fn) => fn());
   mergeRunLog({ result: "ok", warnings });
 

@@ -65,7 +65,7 @@ export function scanWords(text) {
     else if (/\p{Ll}\p{Lu}/u.test(raw)) kind = "camel";
     else if (/^\p{Lu}\p{L}*\p{N}/u.test(raw)) kind = "capnum";
     else if (/^\p{Lu}\p{Ll}+$/u.test(raw)) kind = "cap";
-    out.push({ word: raw, kind, start, norm: norm(raw) });
+    out.push({ word: raw, kind, start, i: m.index, hy: text[m.index + m[0].length] === "-", norm: norm(raw) });
   }
   return out;
 }
@@ -134,6 +134,7 @@ const W_UNITS = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, s
 const W_TENS = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, dalawampu: 20, tatlumpu: 30, apatnapu: 40, limampu: 50, animnapu: 60, pitumpu: 70, walumpu: 80, siyamnapu: 90 };
 const W_SCALE = { thousand: 1e3, million: 1e6, billion: 1e9, trillion: 1e12, libo: 1e3, milyon: 1e6, bilyon: 1e9 };
 const W_HUNDRED = new Set(["hundred", "daan"]);
+const TL_SCALE = new Set(["daan", "libo", "milyon", "bilyon"]); // bare, these are ordinary words ("daan" = road/way); they count only after a multiplier
 const W_ALL = (w) => w in W_UNITS || w in W_TENS || w in W_SCALE || W_HUNDRED.has(w) || w === "labing" || w === "dozen";
 const WP_PCT = new Set(["percent", "porsyento", "porsiyento"]);
 const WP_CUR = { peso: "PHP", pesos: "PHP", piso: "PHP", dollar: "USD", dollars: "USD" };
@@ -149,6 +150,10 @@ export function parseWordNumbers(normText) {
     let w = words[k].w;
     const article = (w === "a" || w === "an") && k + 1 < words.length && (W_SCALE[words[k + 1].w] || W_HUNDRED.has(words[k + 1].w) || words[k + 1].w === "dozen");
     if (!article && !W_ALL(w)) continue;
+    // never inside a hyphenated compound with a non-number word ("magbibigay-daan"), nor a bare Tagalog scale word
+    const nw = (x) => x != null && W_ALL(x.w);
+    if ((normText[words[k].i - 1] === "-" && !nw(words[k - 1])) || (normText[words[k].i + w.length] === "-" && !nw(words[k + 1]))) continue;
+    if (!article && TL_SCALE.has(w)) continue;
     // "5 billion", "2.5 million": the digit parser owns it
     if ((w in W_SCALE || W_HUNDRED.has(w)) && /[\d%]$/.test(normText.slice(0, words[k].i).trimEnd())) continue;
     if (!article && w === "dozen") continue;

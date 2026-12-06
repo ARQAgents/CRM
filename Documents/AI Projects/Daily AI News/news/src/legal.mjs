@@ -1,0 +1,160 @@
+// Legal controls (dara). Pure, deterministic helpers; word lists live in config/legal.json.
+//   allegation gate, public-figure check, corroboration domains, verbatim-copy check, support check, RSS cross-check.
+import { norm, sanitize, scanWords } from "./text.mjs";
+import { isTagalogWord, ACRONYMS, TL_HYPHEN_AFFIXES } from "./lexicon.mjs";
+import { buildContext, verifyField } from "./verify.mjs";
+import { wireOfOutlet } from "./wire.mjs";
+
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const wordsRe = (list, flags = "giu") => new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${[...list].sort((a, b) => b.length - a.length).map((w) => esc(norm(w))).join("|")})(?![\p{L}\p{N}])`, flags);
+const compiled = new WeakMap();
+function lists(legal) {
+  if (!compiled.has(legal)) {
+    const allegation = [...legal.allegation_en, ...legal.allegation_tl];
+    compiled.set(legal, {
+      allegation: wordsRe(allegation), allegationSet: new Set(allegation.flatMap((w) => norm(w).split(" "))),
+      attribution: wordsRe(legal.attribution_markers, "iu"), evaluative: wordsRe(legal.evaluative, "iu"), role: wordsRe(legal.role_words, "iu"),
+      org: new Set(legal.org_words), place: new Set(legal.place_words), first: new Set(legal.first_names),
+    });
+  }
+  return compiled.get(legal);
+}
+const uniq = (a) => [...new Set(a)];
+const GENERIC_ACR = new Set(["AI", "PH", "ARQ", "PHP", "USD", "PHT", "CEO", "CFO", "CTO", "COO", "CIO", "US", "EU", "UK", "UN", "IT", "GDP", "IPO", "SME", "MSME", "BPO", "API"]); // titles and generic terms, not companies or people
+
+// ---------- allegation gate ----------
+export const allegationHits = (text, legal) => uniq([...norm(text).matchAll(lists(legal).allegation)].map((m) => m[0]));
+export const isAttributed = (text, legal) => lists(legal).attribution.test(norm(text));
+export const isEvaluative = (text, legal) => lists(legal).evaluative.test(norm(text));
+
+// Named people/companies in a line: acronyms (not CEO/AI...), camelCase, capitalized mid-sentence words, brands.
+// A sentence opener only counts when it is also capitalized mid-sentence, or is a brand. `exclude` = outlet/wire tokens.
+export function entitiesIn(text, ctx, legal, exclude = new Set()) {
+  const L = lists(legal);
+  const ws = scanWords(sanitize(text));
+  const mid = new Set(ws.filter((w) => w.kind === "cap" && !w.start).map((w) => w.norm));
+  const out = new Set();
+  for (const w of ws) {
+    const n = w.norm;
+    if (w.kind === "low" || exclude.has(n) || L.allegationSet.has(n) || /^\d+(k|m|b|bn|mn|t)$/i.test(w.word) || /^P\d+$/.test(w.word)) continue;
+    if (w.kind === "acr") { if (!GENERIC_ACR.has(w.word)) out.add(w.word); continue; }
+    if (w.kind === "cap") {
+      if (ctx.stop.has(n) || (w.hy && TL_HYPHEN_AFFIXES.has(n))) continue;
+      if (L.place.has(n) || ctx.allow.has(n)) continue;
+      if (w.start && !mid.has(n) && !ctx.brand.has(n)) continue; // a sentence opener is not evidence of a name
+      if (!w.start && isTagalogWord(n) && !ctx.brand.has(n)) continue;
+    }
+    out.add(w.word);
+  }
+  return [...out];
+}
+
+// Person-like names: 2-3 adjacent capitalized words whose first word is a given name, no org/place words.
+export function personNames(text, legal, exclude = new Set()) {
+  const L = lists(legal);
+  const ws = scanWords(sanitize(text)), src = sanitize(text);
+  const out = new Set();
+  for (let k = 0; k < ws.length - 1; k++) {
+    if (ws[k].kind !== "cap" || !L.first.has(ws[k].norm)) continue;
+    const run = [ws[k]];
+    while (run.length < 3) {
+      const nx = ws[k + run.length], last = run[run.length - 1];
+      if (!nx || !["cap", "camel"].includes(nx.kind) || src.slice(last.i + last.word.length, nx.i) !== " ") break;
+      run.push(nx);
+    }
+    if (run.length < 2 || run.some((w) => exclude.has(w.norm) || L.org.has(w.norm) || L.place.has(w.norm))) continue;
+    out.add(run.map((w) => w.word).join(" "));
+  }
+  return [...out];
+}
+
+// Public figure = the article gives the person a title/role next to the name (not just any mention).
+export function hasRoleInSource(name, sourceText, legal) {
+  const L = lists(legal), src = norm(sourceText), n = norm(name);
+  for (let at = src.indexOf(n); at >= 0; at = src.indexOf(n, at + 1)) {
+    const near = src.slice(Math.max(0, at - 60), at + n.length + 60);
+    if (L.role.test(near)) return true;
+  }
+  return false;
+}
+
+// ---------- corroboration ----------
+const TWO_LEVEL = new Set(["com.ph", "org.ph", "gov.ph", "net.ph", "edu.ph", "co.uk", "com.au", "co.jp", "com.sg", "co.id", "com.my", "co.nz", "com.hk"]);
+export function registrableDomain(url) {
+  try {
+    const parts = new URL(url).hostname.toLowerCase().replace(/^www\./, "").split(".");
+    return TWO_LEVEL.has(parts.slice(-2).join(".")) ? parts.slice(-3).join(".") : parts.slice(-2).join(".");
+  } catch { return null; }
+}
+// Independent sources in a cluster: one per registrable domain, and everything carrying the same wire story counts once.
+export function independentSources(c, primaryWire = null) {
+  const keys = new Map(); // key -> label
+  const pd = registrableDomain(c.primary?.url);
+  const add = (m, wire) => {
+    const d = registrableDomain(m.url);
+    // the primary's own domain carries the primary's wire credit; other republishers need their own evidence (m.wire)
+    const w = wire ?? (d && d === pd ? primaryWire : null) ?? m.wire ?? wireOfOutlet(m.outlet) ?? wireOfOutlet(d ?? "");
+    const k = w ? `wire:${w}` : d;
+    if (k && !keys.has(k)) keys.set(k, w ? `${w} (wire)` : d);
+  };
+  add(c.primary, primaryWire);
+  for (const m of c.members ?? []) if ((m.tier ?? 1) < 3) add(m, null);
+  return [...keys.values()];
+}
+
+// ---------- verbatim copy ----------
+const prep = (s) => norm(s).replace(/'/g, "");
+const toks = (s) => [...prep(s).matchAll(/[\p{L}\p{N}]+/gu)].map((m) => ({ t: m[0], i: m.index }));
+export function sourceGrams(text, n = 8) {
+  const w = toks(text).map((x) => x.t), set = new Set();
+  for (let i = 0; i + n <= w.length; i++) set.add(w.slice(i, i + n).join(" "));
+  return set;
+}
+// Longest run of consecutive words copied from the source that is NOT an allowed attributed quote (<=25 words inside quotation marks).
+export function copyOverlap(line, grams, legal, n = 8) {
+  const t = toks(line);
+  const covered = new Array(t.length).fill(false);
+  for (let i = 0; i + n <= t.length; i++) if (grams.has(t.slice(i, i + n).map((x) => x.t).join(" "))) for (let k = i; k < i + n; k++) covered[k] = true;
+  const nl = prep(line);
+  const quotes = [...nl.matchAll(/"([^"]+)"/g)].map((m) => ({ s: m.index, e: m.index + m[0].length, words: toks(m[1]).length }));
+  const attributed = isAttributed(line, legal);
+  let max = 0, bad = 0;
+  for (let i = 0; i < t.length;) {
+    if (!covered[i]) { i++; continue; }
+    let j = i;
+    while (j < t.length && covered[j]) j++;
+    const len = j - i;
+    const allowed = attributed && quotes.some((q) => q.words <= 25 && t[i].i >= q.s && t[j - 1].i < q.e);
+    max = Math.max(max, len);
+    if (!allowed) bad = Math.max(bad, len);
+    i = j;
+  }
+  return { max_run: max, copied_run: bad, ok: bad < n };
+}
+
+// ---------- support check ----------
+// The sentences the checker cites must exist and contain the line's key names, numbers and dates.
+export function supportCheck(line, ids, ss, { outlet, wire, stoplist }) {
+  const valid = uniq(ids.map((x) => /^S?(\d+)$/i.exec(String(x).trim())).filter(Boolean).map((m) => Number(m[1])).filter((i) => i >= 1 && i <= ss.length));
+  if (!valid.length) return { ok: false, ids: [], reason: "the checker cited no existing source sentence" };
+  const cited = valid.map((i) => ss[i - 1]).join(" ");
+  const ctx = buildContext({ window: cited, title: "", outlet: `${outlet} ${wire ?? ""}` }, stoplist);
+  const missing = verifyField("x", line, ctx).filter((v) => ["name", "number", "date"].includes(v.type));
+  return { ok: !missing.length, ids: valid, text: valid.map((i) => ss[i - 1]), reason: missing.length ? `cited sentences do not contain ${missing.map((v) => `"${v.token}"`).join(", ")}` : null };
+}
+
+// ---------- RSS cross-check ----------
+// An independent channel: at least one named entity of the story must also appear in the RSS titles/descriptions.
+export function rssCrossCheck(entities, rssText) {
+  if (!entities.length) return { ok: true, checked: [] };
+  // either form of an acronym in the RSS text stands for the other (DICT <-> Department of Information and Communications Technology)
+  let hay = norm(rssText);
+  for (const [a, exps] of Object.entries(ACRONYMS)) {
+    const al = a.toLowerCase();
+    if (new RegExp(`(?<![a-z0-9])${al}(?![a-z0-9])`).test(hay)) hay += ` ${exps.join(" ")}`;
+    else if (exps.some((e) => hay.includes(e))) hay += ` ${al}`;
+  }
+  const found = entities.filter((e) => new RegExp(String.raw`(?<![\p{L}\p{N}])${esc(norm(e))}(?![\p{L}\p{N}])`, "u").test(hay));
+  return { ok: found.length > 0, checked: entities, found };
+}
+export const rssTextOf = (c) => [c.primary?.title, c.primary?.summary, ...(c.members ?? []).flatMap((m) => [m.title, m.summary])].filter(Boolean).join(" ");

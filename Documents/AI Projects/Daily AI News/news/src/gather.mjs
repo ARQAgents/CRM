@@ -9,6 +9,7 @@ import { entities, stripOutlet } from "./text.mjs";
 import { readLedger, seenRows } from "./ledger.mjs";
 import { rankCmp } from "./select.mjs";
 import { ExitError, EXIT } from "./exit-codes.mjs";
+import { detectWire } from "./wire.mjs";
 
 const H = 3600e3;
 const sha = (s) => createHash("sha1").update(s).digest("hex").slice(0, 10);
@@ -68,7 +69,8 @@ async function shortlistRegion(ranked, { want, maxFetch, net, log, domainsOf }) 
   return { out, dropped };
 }
 
-const memberOut = (m) => ({ outlet: m.outlet, url: m.url, title: m.title, tier: m.tier, published: iso(m.published) });
+// summary (RSS description) is an independent channel for the writer's entity cross-check; wire = a wire credit seen in it (counts as one source)
+const memberOut = (m) => ({ outlet: m.outlet, url: m.url, title: m.title, summary: (m.summary ?? "").slice(0, 600), tier: m.tier, published: iso(m.published), wire: detectWire(m.summary ?? "", m.outlet) });
 
 export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
   const t0 = Date.now();
@@ -118,7 +120,8 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
     return {
       id: c.id, region: c.region, score: c.score, breakdown: c.breakdown, actionable: c.actionable,
       tier: c.tier, newest: c.newest, topic: c.topic, single_source: new Set(c.members.filter((m) => m.tier < 3).map((m) => m.outlet)).size < 2,
-      primary: { outlet: primary.outlet, url: primary.url, title: primary.title, tier: primary.tier, published: iso(primary.published), via: art.via ?? null },
+      primary: { outlet: primary.outlet, url: primary.url, title: primary.title, summary: (primary.summary ?? "").slice(0, 600), tier: primary.tier, published: iso(primary.published), via: art.via ?? null },
+      fetched_at: new Date().toISOString(),
       members: c.members.map(memberOut),
       text_status: art.status, window_text: text,
       ledger: { canonical_urls: [...new Set(c.members.map((m) => m.canon).filter(Boolean))], title_norm: titleNorm(primary.title), entities: [...new Set(c.members.flatMap((m) => [...m.ents]))].slice(0, 30), numbers: [...new Set(c.members.flatMap((m) => [...m.nums]))].slice(0, 20), outlets: [...new Set(c.members.map((m) => m.outlet))] },

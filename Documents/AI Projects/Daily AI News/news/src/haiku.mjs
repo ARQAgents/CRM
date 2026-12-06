@@ -1,66 +1,99 @@
 // Haiku path for one story: write (cited sentences) -> code verifier + Haiku fact-check per line -> repair.
 // Repair: regenerate once with the reasons; then why -> neutral template, bad sentences dropped (if enough remain), else drop the story.
+// Legal gates (config/legal.json): allegations need attribution + 2 independent sources, no private individuals, no verbatim copying,
+// every line's support is verified in code, and the story's main entity must also appear in the RSS title/description.
 import { buildContext, verifyField, verifyStory, countWords, LIMITS, figureFromQuote, fixTag } from "./verify.mjs";
-import { sanitize } from "./text.mjs";
+import { sanitize, norm } from "./text.mjs";
 import { LlmError } from "./llm/ollama.mjs";
-import { detectWire } from "./wire.mjs";
-import { splitSentences, writeSchema, checkSchema, WRITE_SYSTEM, writeUser, CHECK_SYSTEM, checkUser } from "./llm/haiku-prompts.mjs";
+import { detectWireEvidence } from "./wire.mjs";
+import { splitSentences, writeSchema, checkSchema, WRITE_SYSTEM, writeUser, checkSystem, checkUser, newNonce, ASSERTER_RE } from "./llm/haiku-prompts.mjs";
+import { allegationHits, isAttributed, isEvaluative, entitiesIn, personNames, hasRoleInSource, independentSources, sourceGrams, copyOverlap, supportCheck, rssCrossCheck, rssTextOf } from "./legal.mjs";
 
 const citeIds = (cite, n) => [...new Set((Array.isArray(cite) ? cite : []).map((c) => /^S?(\d+)$/i.exec(String(c).trim())).filter(Boolean).map((m) => Number(m[1])).filter((i) => i >= 1 && i <= n))];
 
 export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget }) {
   const title = sanitize(c.primary.title), outlet = sanitize(c.primary.outlet), window = c.window_text;
-  const a = cfg.llm.anthropic, tags = cfg.templates.tags;
+  const a = cfg.llm.anthropic, tags = cfg.templates.tags, legal = cfg.legal;
   const lo = Math.round(bandTarget * 0.88), hi = Math.round(bandTarget * 1.12);
   const minW = Math.round(bandTarget * 0.65), maxW = Math.round(bandTarget * 1.35);
   const ss = splitSentences(window);
-  const wire = detectWire(window, outlet);
-  const review = { wire, flags: [], actions: [] };
+  const wireEv = detectWireEvidence(window, outlet);
+  const wire = wireEv?.wire ?? null;
+  const review = { wire, wire_evidence: wireEv ? `${wireEv.form}: ${wireEv.evidence}` : null, flags: [], actions: [] };
   const fail = (reason, detail = {}) => ({ ok: false, reason, detail, review });
   if (ss.length < 4) return fail("few_source_sentences", { sentences: ss.length });
   const ctx = buildContext({ window, title, outlet }, cfg.stoplist);
   const schema = writeSchema(tags);
+  const grams = sourceGrams(`${title}. ${window}`);
+  const exclude = new Set([...(outlet.match(/[\p{L}\p{N}]+/gu) ?? []), ...(wire ?? "").split(/\s+/)].map(norm)); // attribution names are not story subjects
+  const sourceText = `${title}. ${window}`;
   let notes = [];
 
   for (let attempt = 1; ; attempt++) {
     let d, verdicts;
     try {
-      const w = await llm.parse({ system: WRITE_SYSTEM({ lang: args.lang, outlet, wire, lo, hi }), user: writeUser({ outlet, title, ss, notes }), schema, effort: a.write_effort, kind: "write" });
+      const nw = newNonce(), nc = newNonce();
+      const w = await llm.parse({ system: WRITE_SYSTEM({ lang: args.lang, outlet, wire, lo, hi, nonce: nw }), user: writeUser({ outlet, title, ss, notes, nonce: nw }), schema, effort: a.write_effort, kind: "write" });
       d = {
         tag: sanitize(w.tag), headline: sanitize(w.headline),
-        sentences: w.sentences.map((s) => ({ text: sanitize(s.text), cite: citeIds(s.cite, ss.length) })).filter((s) => s.text),
+        sentences: w.sentences.map((s, i) => ({ text: sanitize(s.text), cite: citeIds(s.cite, ss.length) })).filter((s) => s.text).map((s, i) => ({ ...s, id: `L${i + 1}` })),
         why: { text: sanitize(w.why.text), cite: citeIds(w.why.cite, ss.length) },
       };
-      const lines = [{ id: "H", field: "headline", text: d.headline }, ...d.sentences.map((s, i) => ({ id: `L${i + 1}`, field: "script", text: s.text })), { id: "W", field: "why", text: d.why.text }];
-      const res = (await llm.parse({ system: CHECK_SYSTEM, user: checkUser({ outlet, wire, ss, lines }), schema: checkSchema, effort: a.check_effort, kind: "check" })).results;
+      const lines = [{ id: "H", field: "headline", text: d.headline }, ...d.sentences.map((s) => ({ id: s.id, field: "script", text: s.text })), { id: "W", field: "why", text: d.why.text }];
+      const res = (await llm.parse({ system: checkSystem(nc), user: checkUser({ outlet, wire, ss, lines, nonce: nc }), schema: checkSchema, effort: a.check_effort, kind: "check" })).results;
       verdicts = new Map(res.map((r) => [r.id, r]));
     } catch (e) { if (e instanceof LlmError) return fail(`llm_${e.kind}`, { error: e.message }); throw e; }
     if (d.sentences.length < 1) return fail("verify_failed", { error: "no sentences" });
 
     // everything wrong with each line, from the code verifier and from the checker
     const bad = new Map(); // id -> {text, reasons[]}
+    const info = new Map(); // id -> per-line evidence for the approval gate / meta
     const flag = (id, field, text, source, kind, reason) => {
       review.flags.push({ attempt, id, field, text, source, kind, reason });
       if (!bad.has(id)) bad.set(id, { text, reasons: [] });
       bad.get(id).reasons.push(reason);
     };
-    const all = [{ id: "H", field: "headline", text: d.headline, cite: [1] }, ...d.sentences.map((s, i) => ({ id: `L${i + 1}`, field: "script", ...s })), { id: "W", field: "why", text: d.why.text, cite: d.why.cite }];
+    const all = [{ id: "H", field: "headline", text: d.headline, cite: [1] }, ...d.sentences.map((s) => ({ field: "script", ...s })), { id: "W", field: "why", text: d.why.text, cite: d.why.cite }];
     for (const l of all) {
       if (!l.text) flag(l.id, l.field, l.text, "code", "missing", "empty");
       for (const v of verifyField(l.field, l.text, ctx, { noDigits: false })) flag(l.id, l.field, l.text, "code", v.type, `${v.type} "${v.token}" is not in the article`);
       if (LIMITS[l.field] && l.text.length > LIMITS[l.field]) flag(l.id, l.field, l.text, "code", "length", `too long (${l.text.length} chars, max ${LIMITS[l.field]})`);
       if (!l.cite.length) flag(l.id, l.field, l.text, "code", "cite", "cites no source sentence");
       const v = verdicts.get(l.id);
+      const ents = entitiesIn(l.text, ctx, legal, exclude);
+      const rec = { entities: ents };
       if (!v) flag(l.id, l.field, l.text, "checker", "unchecked", "not checked");
       else if (v.verdict !== "supported") flag(l.id, l.field, l.text, "checker", v.verdict, v.reason);
+      else {
+        // support hardening: the cited sentences must exist and contain the line's names/numbers; the asserter must be known
+        const sc = supportCheck(l.text, v.support ?? [], ss, { outlet, wire, stoplist: cfg.stoplist });
+        if (!sc.ok) flag(l.id, l.field, l.text, "code", "support", sc.reason);
+        else Object.assign(rec, { support_ids: sc.ids.map((i) => `S${i}`), support: sc.text });
+        const asserter = String(v.asserter ?? "").trim();
+        if (!ASSERTER_RE.test(asserter)) flag(l.id, l.field, l.text, "checker", "asserter", "the checker did not say who asserts this");
+        else {
+          rec.asserter = asserter;
+          if (asserter === "unattributed" && ents.length && isEvaluative(l.text, legal)) flag(l.id, l.field, l.text, "code", "unattributed_evaluative", `evaluative claim about ${ents[0]} that the article does not attribute to anyone; state only attributed facts`);
+        }
+      }
+      const co = copyOverlap(l.text, grams, legal);
+      rec.copy_max_run = co.max_run;
+      if (!co.ok) flag(l.id, l.field, l.text, "code", "copy", `copies ${co.copied_run} consecutive words from the article; paraphrase it in your own words`);
+      const hits = allegationHits(l.text, legal);
+      rec.allegation_words = hits;
+      if (hits.length && ents.length && !isAttributed(l.text, legal)) flag(l.id, l.field, l.text, "code", "allegation_attribution", `states "${hits[0]}" about ${ents[0]} without attribution; attribute it ("according to ...", "alleged", "reportedly") or leave it out`);
+      const persons = personNames(l.text, legal, exclude);
+      rec.persons = persons.map((n) => ({ name: n, public: hasRoleInSource(n, sourceText, legal) }));
+      for (const p of rec.persons) if (!p.public) flag(l.id, l.field, l.text, "code", "private_person", `names ${p.name}, who is not identified in the article as an official, executive or public figure; remove the name`);
+      info.set(l.id, rec);
     }
     if (wire && !d.sentences[0].text.toLowerCase().includes(wire.toLowerCase())) flag("L1", "script", d.sentences[0].text, "code", "attribution", `must credit the wire source ${wire} ("According to ${wire}, via ${outlet}")`);
 
     const script = d.sentences.map((s) => s.text).join(" ");
     const words = countWords(script);
     const wordsHard = words < minW || words > maxW;
-    const accept = () => finish(c, { d, why: d.why.text, sentences: d.sentences, ss, ctx, title, outlet, cfg, args, bandTarget, tags, attempt, review, log, fail });
-    if (!bad.size && !wordsHard) return accept();
+    const ctxf = { c, d, ss, ctx, title, outlet, cfg, args, bandTarget, tags, attempt, review, log, fail, info, wire, exclude, sourceText };
+    if (!bad.size && !wordsHard) return finish({ ...ctxf, why: d.why.text, sentences: d.sentences });
 
     if (attempt === 1) {
       const name = (id) => (id === "H" ? "headline" : id === "W" ? "why" : `sentence ${id.slice(1)}`);
@@ -75,27 +108,58 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget }) 
     if (bad.has("W")) { why = cfg.templates[args.lang].why_fallback; review.actions.push({ attempt, action: "why_fallback", why }); }
     if (bad.has("H")) { review.actions.push({ attempt, action: "drop_story", reason: "headline flagged" }); return fail("verify_failed", { flagged: [...bad.keys()] }); }
     const dropIds = [...bad.keys()].filter((id) => id.startsWith("L"));
-    if (dropIds.length) keep = d.sentences.filter((_, i) => !bad.has(`L${i + 1}`));
+    if (dropIds.length) keep = d.sentences.filter((s) => !bad.has(s.id));
     const kw = countWords(keep.map((s) => s.text).join(" "));
     if (kw < minW || kw > maxW || (dropIds.length && keep.length < 3) || dropIds.includes("L1")) { // L1 carries the attribution
       review.actions.push({ attempt, action: "drop_story", reason: `${keep.length} sentences, ${kw} words after dropping ${dropIds.join(",") || "nothing"}` });
       return fail("verify_failed", { flagged: [...bad.keys()] });
     }
     if (dropIds.length) review.actions.push({ attempt, action: "drop_sentences", ids: dropIds, remaining: keep.length, words: kw });
-    return finish(c, { d, why, sentences: keep, ss, ctx, title, outlet, cfg, args, bandTarget, tags, attempt, review, log, fail, whyIsTemplate: why !== d.why.text });
+    return finish({ ...ctxf, why, sentences: keep, whyIsTemplate: why !== d.why.text });
   }
 }
 
-// Final gate: the existing code verifier on the assembled story, then build the story object.
-function finish(c, { d, why, sentences, ss, ctx, title, outlet, cfg, args, bandTarget, tags, attempt, review, log, fail, whyIsTemplate = false }) {
+// Final gate: the code verifier on the assembled story, the legal gates, then build the story object.
+function finish({ c, d, why, sentences, ss, ctx, title, outlet, cfg, args, bandTarget, tags, attempt, review, log, fail, info, wire, exclude, sourceText, whyIsTemplate = false }) {
+  const legal = cfg.legal;
   const cited = [...new Set([...sentences.flatMap((s) => s.cite), ...(whyIsTemplate ? [] : d.why.cite)])].sort((x, y) => x - y).map((i) => ss[i - 1]);
   const s = { tag: fixTag(d.tag, `${title}. ${cited.join(" ")}`, cfg.templates.tag_info), headline: d.headline, script: sentences.map((x) => x.text).join(" "), why };
   const { hard, soft } = verifyStory(s, ctx, { target: bandTarget, tags, whyFacts: true });
   if (hard.length) { review.actions.push({ attempt, action: "drop_story", reason: "final verifier", violations: hard }); return fail("verify_failed", { violations: hard }); }
   if (soft.length) log.warn(`story ${c.id}: accepted outside word band (${soft[0].token})`);
+
+  const lines = [{ id: "H", field: "headline", text: d.headline }, ...sentences.map((x) => ({ id: x.id, field: "script", text: x.text })), { id: "W", field: "why", text: why, template: whyIsTemplate }]
+    .map((l) => ({ ...l, ...(l.template ? {} : info.get(l.id)) }));
+
+  // independent channel: a named entity of the story must also be in the RSS title/description
+  const storyEntities = [...new Set(lines.filter((l) => l.field !== "why").flatMap((l) => l.entities ?? []))];
+  const rss = rssCrossCheck(storyEntities, rssTextOf(c));
+  review.rss_check = rss;
+  if (!rss.ok) { review.actions.push({ attempt, action: "drop_story", reason: "rss_mismatch" }); return fail("rss_mismatch", { entities: rss.checked }); }
+
+  // allegation gate: blocklist word + named person/company in an output line
+  const hitLines = lines.filter((l) => l.allegation_words?.length && l.entities?.length);
+  let allegation = null;
+  if (hitLines.length) {
+    const domains = independentSources(c, wire);
+    allegation = { allegation: true, words: [...new Set(hitLines.flatMap((l) => l.allegation_words))], lines: hitLines.map((l) => l.id), independent_sources: domains, corroborated: domains.length >= 2 };
+    review.allegation = allegation;
+    if (!allegation.corroborated) { review.actions.push({ attempt, action: "drop_story", reason: "allegation_uncorroborated" }); return fail("allegation_uncorroborated", { words: allegation.words, independent_sources: domains }); }
+    log.warn(`story ${c.id}: ALLEGATION (${allegation.words.join(", ")}) corroborated by ${domains.join(", ")}: red flag for the approval gate`);
+  }
+
   const figQuote = sentences.flatMap((x) => x.cite).map((i) => ss[i - 1]).find((q) => figureFromQuote(q));
   const figure = figQuote ? figureFromQuote(figQuote) : null;
   const others = [...new Set(c.members.filter((m) => m.tier < 3 && m.outlet !== outlet).map((m) => m.outlet))];
+  const people = lines.flatMap((l) => l.persons ?? []);
+  const named = [...new Map([...storyEntities.map((n) => [n, { name: n, kind: "entity", public: null }]), ...people.map((p) => [p.name, { name: p.name, kind: "person", public: p.public }])]).values()];
   if (review.flags.length) log.warn(`story ${c.id}: ${review.flags.length} line flag(s), ${review.actions.map((x) => x.action).join(" -> ")}`);
-  return { ok: true, review, story: { id: c.id, region: c.region, ...s, ...(figure ? { figure } : {}), sources: [outlet, ...others].slice(0, 2), actionable: c.actionable, claims: cited, regenerated: attempt > 1, review } };
+  return {
+    ok: true, review,
+    story: {
+      id: c.id, region: c.region, ...s, ...(figure ? { figure } : {}), sources: [outlet, ...others].slice(0, 2), actionable: c.actionable, claims: cited, regenerated: attempt > 1, review,
+      lines, named, copy_overlap: { max_run: Math.max(0, ...lines.map((l) => l.copy_max_run ?? 0)), limit: 8 }, wire_evidence: review.wire_evidence,
+      ...(allegation ? { allegation: true, red: true, allegation_detail: allegation } : {}),
+    },
+  };
 }

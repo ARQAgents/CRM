@@ -93,7 +93,7 @@ export async function main(argv, { env = process.env, net = realNet, quiet = fal
     if (spend) log.info(spend.format());
     return EXIT.OK;
   } catch (e) {
-    if (e instanceof ExitError) { process.stderr.write(`${e.message}\n`); if (spend) process.stderr.write(`${spend.format()}\n`); return e.code; }
+    if (e instanceof ExitError) { process.stderr.write(`${e.message}\n`); if (spend) { try { process.stderr.write(`${spend.format()}\n`); } catch { /* ledger unreadable: already reported above */ } } return e.code; }
     process.stderr.write(`${e.stack ?? e}\n`);
     return EXIT.BUG;
   }

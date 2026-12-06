@@ -3,3 +3,6 @@ out/
 data/ledger.jsonl
 data/llm-spend.json
 data/llm-spend.json.tmp
+data/llm-spend.init
+data/llm-spend.json.lock
+data/*.tmp

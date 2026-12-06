@@ -321,7 +321,7 @@ const fresh = () => { current = mkdtempSync(join(tmpdir(), "sec-")); return curr
 const ledgerOf = (d) => join(d, "data", "ledger.jsonl");
 const rows = (d) => readFileSync(ledgerOf(d), "utf8").split("\n").filter(Boolean);
 const outDir = (d, date = DATE) => join(d, "out", date);
-const snapshot = (dir) => Object.fromEntries(readdirSync(dir).map((f) => [f, readFileSync(join(dir, f), "utf8")]));
+const snapshot = (dir) => Object.fromEntries(readdirSync(dir, { recursive: true }).filter((f) => statSync(join(dir, f)).isFile()).map((f) => [f, readFileSync(join(dir, f), "utf8")]));
 
 test("13. a refused same-date re-run touches nothing (gather.json, candidates.json, run.log.json stay byte-identical)", async () => {
   const d = fresh();
