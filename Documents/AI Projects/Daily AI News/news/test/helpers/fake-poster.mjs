@@ -24,7 +24,7 @@ export async function fakePoster({ now = () => Date.now() } = {}) {
       }
       if (req.method === "GET" && req.url === "/api/posts") return reply(200, st.posts);
       const del = /^\/api\/posts\/([^/]+)$/.exec(req.url);
-      if (req.method === "DELETE" && del) { const i = st.posts.findIndex((p) => p.id === del[1]); if (i < 0) return reply(404, { error: "no such post" }); if (st.deleteFails) return reply(500, { error: "boom" }); st.posts.splice(i, 1); return reply(200, { ok: true }); }
+      if (req.method === "DELETE" && del) { const i = st.posts.findIndex((p) => p.id === del[1]); if (i < 0) return reply(404, { error: "no such post" }); st.onDelete?.(); if (st.deleteFails) return reply(500, { error: "boom" }); st.posts.splice(i, 1); return reply(200, { ok: true }); }
       reply(404, { error: "not found" });
     });
   });

@@ -87,7 +87,7 @@ test("acc 5,6,7,8,10,11,12,15: a full mocked day with a restart before every tic
     const v = verifyLog(log0);
     assert.equal(v.ok, true); assert.ok(final.includes(v.head), "log head goes off-box with the result");
     const evs = readFileSync(log0, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-    assert.deepEqual([...new Set(evs.map((e) => e.event))].sort(), ["approve", "card_sent", "cut_approved", "cut_proposed", "published", "reject", "render_start", "request_sent", "scheduled"]);
+    assert.deepEqual([...new Set(evs.map((e) => e.event))].sort(), ["approve", "card_sent", "cut_approved", "cut_proposed", "published", "reject", "render_start", "request_sent", "scheduled", "state"]);
     const ca = evs.find((e) => e.event === "cut_approved");
     assert.equal(ca.approver_telegram_id, ME); assert.ok(ca.cut_sha && ca.draft_episode_sha && ca.cut_sha !== ca.draft_episode_sha);
     for (const e of evs.filter((x) => x.event === "approve")) assert.ok(e.story_id && e.text_sha256 && e.archive_sha256 && e.ts_utc && e.ts_pht);
@@ -241,9 +241,9 @@ test("acc 8: poster failure modes: unreachable never POSTs blind; lost response 
     await w2.text(g, "/hold"); assert.equal(w2.day().phase, "SCHEDULED"); assert.ok(w2.sent().at(-1).includes("Too late"));
     // the poster never publishes it: the gate stops at 07:30, nothing auto-publishes, /retry is refused
     await until(w2, "07:31");
-    assert.equal(w2.day().phase, "PUBLISH_FAILED"); assert.match(w2.day().reason, /hard stop/);
+    assert.equal(w2.day().phase, "PUBLISH_UNKNOWN"); assert.match(w2.day().reason, /hard stop/); // unconfirmed: the post may be live
     await w2.text(w2.make(), "/retry");
-    assert.equal(w2.day().phase, "PUBLISH_FAILED"); assert.ok(w2.sent().at(-1).includes("Past 07:30"));
+    assert.equal(w2.day().phase, "PUBLISH_UNKNOWN"); assert.ok(w2.sent().at(-1).includes("unconfirmed"));
     assert.equal(w2.fp.postCount, 1);
   } finally { await w2.close(); }
 });

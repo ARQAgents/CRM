@@ -27,8 +27,8 @@ test("acc2: card A + evidence B show everything the approver needs", () => {
   assert.ok(evidenceB({ ...sv, meta: { ...sv.meta, lines: sv.meta.lines.map((l) => (l.id === "W" ? { ...l, template: true } : l)) } }).includes("fixed template line"));
   assert.ok(!evidenceB(g.draft.svs[1]).includes("WIRE"));
   assert.ok(!cardA(g.draft.svs[1], { index: 2, total: 4 }).includes("WIRE:"));
-  assert.ok(cardA(sv, { index: 1, total: 4, editor: { severity: "concern", notes: [{ line: "S1", type: "unsupported", text: "n1" }, { line: "H", type: "tone", text: "n2" }, { line: "W", type: "other", text: "n3" }] } }).includes("EDITOR (Claude): concern\n  S1 unsupported: n1\n  H tone: n2"));
-  assert.ok(!editorLine({ severity: "concern", notes: [{ text: "a" }, { text: "b" }, { text: "third-note" }] }).includes("third-note"));
+  assert.ok(cardA(sv, { index: 1, total: 4, editor: { severity: "concern", notes: [{ line: "S1", type: "unsupported", text: "n1" }, { line: "H", type: "tone", text: "n2" }, { line: "W", type: "other", text: "n3" }] } }).includes("EDITOR (Claude, advisory - can be manipulated): concern\n  S1 unsupported: n1\n  H tone: n2"));
+  assert.ok(editorLine({ severity: "concern", notes: [{ text: "a" }, { text: "b" }, { text: "third-note" }] }).includes("third-note")) // all notes are shown (max 5, then +N more);
   const kb = flat(keyboardB(sv, g.day.stories[0]));
   assert.deepEqual(kb.map((k) => k.text), ["Approve", "Reject"]);
   for (const k of kb) assert.ok(Buffer.byteLength(k.callback_data) <= 64 && parseCb(k.callback_data));
@@ -165,7 +165,8 @@ test("commands: /skip /hold /retry /pending /takedown /status /help", () => {
   assert.deepEqual(cmd(g.day, "/pending").effects, [{ type: "resend_pending" }]);
   assert.equal(cmd({ ...g.day, phase: "EXPIRED" }, "/pending").effects.length, 0);
   const sch = { ...g.day, phase: "SCHEDULED", publish: { when_ms: at("07:00"), post_id: "p1" } };
-  assert.deepEqual(cmd(sch, "/hold", ctxAt(g, "06:59")).effects, [{ type: "hold" }]);
+  assert.deepEqual(cmd(sch, "/hold", ctxAt(g, "06:57")).effects, [{ type: "hold" }]);
+  assert.match(cmd(sch, "/hold", ctxAt(g, "06:58")).send[0].text, /Too late/); // refused from publishAt - 2 min
   assert.match(cmd(sch, "/hold", ctxAt(g, "07:00:01")).send[0].text, /Too late/);
   assert.match(cmd(g.day, "/hold").send[0].text, /Nothing is scheduled/);
   const pf = { ...g.day, phase: "PUBLISH_FAILED", finalized: true, render: { mp4_sha: "x" }, publish: { when_ms: at("07:00") } };

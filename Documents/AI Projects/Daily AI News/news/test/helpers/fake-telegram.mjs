@@ -1,8 +1,8 @@
 import { createServer } from "node:http";
 
 // A local stand-in for api.telegram.org: records every call, serves queued updates, can inject failures.
-export async function fakeTelegram({ token = "123456789:AAFakeTokenFakeTokenFakeToken_1" } = {}) {
-  const st = { token, sent: [], edits: [], answers: [], calls: [], updates: [], nextId: 100, nextUpdate: 1, failNext: 0, failStatus: 500, rejectSend: null };
+export async function fakeTelegram({ token = "123456789:AAFakeTokenFakeTokenFakeToken_1", now = () => Date.now() } = {}) {
+  const st = { token, now, sent: [], edits: [], answers: [], calls: [], updates: [], nextId: 100, nextUpdate: 1, failNext: 0, failStatus: 500, rejectSend: null };
   const srv = createServer((req, res) => {
     let b = ""; req.on("data", (c) => (b += c));
     req.on("end", async () => {
@@ -15,7 +15,7 @@ export async function fakeTelegram({ token = "123456789:AAFakeTokenFakeTokenFake
       switch (m[2]) {
         case "sendMessage": {
           if (st.rejectSend) return reply(400, { ok: false, error_code: 400, description: st.rejectSend });
-          const msg = { message_id: st.nextId++, chat: { id: p.chat_id }, text: p.text, reply_markup: p.reply_markup };
+          const msg = { message_id: st.nextId++, date: Math.floor(st.now() / 1000), chat: { id: p.chat_id }, text: p.text, reply_markup: p.reply_markup };
           st.sent.push(msg); return reply(200, { ok: true, result: msg });
         }
         case "answerCallbackQuery": st.answers.push(p); return reply(200, { ok: true, result: true });

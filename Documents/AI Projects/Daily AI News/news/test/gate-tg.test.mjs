@@ -118,8 +118,10 @@ test("whoami: reports the next sender's id", async () => {
   try {
     const tg = createTg({ token: fk.token, baseUrl: fk.url, sleep: noSleep });
     fk.pushText(31337, "hello");
-    const w = await whoami(tg, { maxPolls: 2, timeout: 0 });
-    assert.equal(w.id, 31337); assert.equal(w.chat_type, "private");
+    let code;
+    const p = whoami(tg, { maxPolls: 6, timeout: 0, onCode: (c) => { code = c; fk.pushText(31337, c); } });
+    const w = await p; // first message names the candidate, the one-time code confirms it
+    assert.equal(w.id, 31337); assert.equal(w.chat_type, "private"); assert.match(code, /^[0-9]{6}$/);
     assert.equal(await whoami(tg, { maxPolls: 1, timeout: 0 }), null);
   } finally { await fk.close(); }
 });

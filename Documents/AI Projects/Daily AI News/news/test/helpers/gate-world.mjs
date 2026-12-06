@@ -21,8 +21,8 @@ export async function world({ specs = SPECS4, start = "04:50", cfgOver = {}, dat
   const root = tmpDir(), outRoot = join(root, "out"), dataDir = join(root, "data");
   mkdirSync(dataDir, { recursive: true });
   const cfg = { ...loadGateCfg(), ...cfgOver };
-  const fk = await fakeTelegram();
   const clock = { now: at(start, date), set(hhmm, d = date) { this.now = at(hhmm, d); } };
+  const fk = await fakeTelegram({ now: () => clock.now });
   const fp = await fakePoster({ now: () => clock.now });
   const jobs = new Map(); let nextPid = 100;
   const runner = {
