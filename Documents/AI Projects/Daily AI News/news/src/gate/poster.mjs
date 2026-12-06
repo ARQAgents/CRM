@@ -24,6 +24,8 @@ export function createPoster({ baseUrl, fetchImpl = globalThis.fetch, timeoutMs 
   const listPosts = async () => { const d = await req("/api/posts"); return Array.isArray(d) ? d : d?.posts ?? []; };
   return {
     status: () => req("/api/status"),
+    // GET /api/health/facebook (docs/poster-health.patch). A poster without it answers 404, which the preflight reads as "unknown", not as "broken".
+    health: (page) => req(`/api/health/facebook${page ? `?page=${encodeURIComponent(page)}` : ""}`),
     listPosts,
     async upload(filePath, filename) {
       const size = statSync(filePath).size;
