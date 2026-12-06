@@ -12,6 +12,7 @@ export async function fakePoster({ now = () => Date.now() } = {}) {
       st.calls.push(`${req.method} ${req.url}`);
       if (req.headers.origin) return reply(403, { error: "csrf" });
       if (req.method === "GET" && req.url === "/api/status") return reply(200, { ok: true, facebook: { token: "valid" } });
+      if (req.method === "GET" && req.url.startsWith("/api/health/facebook") && st.health !== undefined) return reply(200, st.health);
       if (req.method === "POST" && req.url === "/api/upload") { const file = `${randomUUID()}.mp4`; st.uploads.set(file, { name: req.headers["x-filename"], bytes: body.length }); return reply(200, { file }); }
       if (req.method === "POST" && req.url === "/api/post") {
         if (!String(req.headers["content-type"]).includes("application/json")) return reply(415, { error: "json only" });

@@ -1,0 +1,17 @@
+import { readSpend, totalUsd } from "../spend.mjs";
+import { oneLine } from "./text.mjs";
+
+// The 07:30 line: what the day ended as, how many stories, what the API cost. Spend is read from the ledger the pipeline writes.
+export function buildSummary(day, { spendPath, llm, dryRun = false }) {
+  let spend;
+  try {
+    const { entries } = readSpend(spendPath);
+    const a = llm.anthropic;
+    const today = totalUsd(entries.filter((e) => e.date === day.date)), total = totalUsd(entries), cap = a.cap_php / a.php_per_usd;
+    spend = `API spend today $${today.toFixed(4)} (PHP ${(today * a.php_per_usd).toFixed(2)}), total $${total.toFixed(4)} of cap $${cap.toFixed(2)}`;
+  } catch (e) { spend = `API spend unreadable (${oneLine(e.message, 80)})`; }
+  const st = day.stories ?? [];
+  const n = (s) => st.filter((x) => x.status === s).length;
+  const stories = st.length ? `stories ${st.length}: ${n("APPROVED")} approved, ${n("REJECTED")} rejected, ${n("REJECTED_TIMEOUT")} timed out` : "no stories";
+  return `SUMMARY ${day.date}${dryRun ? " (dry-run-day)" : ""}: ${day.phase}${day.reason ? ` (${oneLine(day.reason, 100)})` : ""}. ${stories}. ${spend}.`;
+}

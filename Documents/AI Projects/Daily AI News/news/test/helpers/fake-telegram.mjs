@@ -18,6 +18,7 @@ export async function fakeTelegram({ token = "123456789:AAFakeTokenFakeTokenFake
           const msg = { message_id: st.nextId++, date: Math.floor(st.now() / 1000), chat: { id: p.chat_id }, text: p.text, reply_markup: p.reply_markup };
           st.sent.push(msg); return reply(200, { ok: true, result: msg });
         }
+        case "getMe": return reply(200, { ok: true, result: { id: 1, is_bot: true, username: "news_gate_test_bot" } });
         case "answerCallbackQuery": st.answers.push(p); return reply(200, { ok: true, result: true });
         case "editMessageReplyMarkup": st.edits.push(p); return reply(200, { ok: true, result: true });
         case "getUpdates": {

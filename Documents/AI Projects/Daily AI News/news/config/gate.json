@@ -1,5 +1,5 @@
 {
-  "_note": "Phase 2 approval gate. Times are Asia/Manila (+08:00). cutoff and reminders are derived in src/gate/time.mjs, never typed here. render.measured must be true (G7 timing, build step 0) before the daemon starts without --allow-unmeasured.",
+  "_note": "Phase 2 approval gate. Times are Asia/Manila (+08:00). cutoff and reminders are derived in src/gate/time.mjs, never typed here. render.measured must be true (G7 timing, build step 0) before the daemon starts, unless it is started with --dry-run-day. retention.apply stays false (the monthly purge only logs what it would delete) until the founder flips it after reading the first month's log.",
   "channel": "arq-en",
   "lang": "en",
   "tick_sec": 30,
@@ -18,6 +18,8 @@
   "min_approved": 3,
   "min_review_window_min": 30,
   "red_wait_min": 10,
+  "preflight": { "min_free_gb": 10, "token_warn_days": 7 },
+  "retention": { "long_days": 730, "short_days": 90, "apply": false, "poster_uploads_dir": null },
   "editor": { "enabled": false },
   "poster": { "base_url": "http://127.0.0.1:3100", "page_id": null, "poll_sec": 30 }
 }

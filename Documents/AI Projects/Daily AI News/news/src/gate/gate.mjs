@@ -23,8 +23,10 @@ const OUTAGE_ALERT_EVERY = 5 * MIN;
 // The gate: one tick loop and one update handler, serialized through a single queue (single writer).
 // Every side effect follows intent -> effect -> result: the intent is saved first and checked externally after a restart.
 // Every phase change writes a line in the approver log. deps: {cfg, root, outRoot, dataDir, approverId, tg, poster, runner, preflight, clock, templates, log}
+// optional: dryRun (poster is a no-publish client; the day ends HELD and nothing is marked published), onPhase(day, prevPhase) (healthcheck pings),
+// alertFallback(text) (an alert Telegram could not deliver), summary(day) -> text (the 07:30 line).
 export function createGate(deps) {
-  const { cfg, root, outRoot, dataDir, approverId, tg, poster, runner, preflight, clock, templates, log = () => {} } = deps;
+  const { cfg, root, outRoot, dataDir, approverId, tg, poster, runner, preflight, clock, templates, log = () => {}, dryRun = false, onPhase = null, alertFallback = null, summary = null } = deps;
   const chatId = Number(approverId);
   const ledgerPath = join(dataDir, "ledger.jsonl");
   const P = {
@@ -38,10 +40,12 @@ export function createGate(deps) {
   const audit = (date, rec, system = false) => appendApproval(P.approvals(date), { ...rec, now: clock(), approver: system ? null : { id: Number(approverId), name: lastName }, gateVersion: GATE_VERSION });
   const say = (text, opts) => tg.send(chatId, text, opts);
   const quiet = async (fn, what) => { try { return await fn(); } catch (e) { log({ evt: "error", what, msg: redactErr(e.message) }); return null; } };
-  const alert = (text) => quiet(() => say(`ALERT: ${text}`), "alert");
+  const alert = async (text) => { const r = await quiet(() => say(`ALERT: ${text}`), "alert"); if (r === null && alertFallback) await quiet(async () => alertFallback(text), "alert fallback"); return r; };
+  const notify = (day, prev) => { if (onPhase) Promise.resolve().then(() => onPhase(day, prev)).catch((e) => log({ evt: "error", what: "onPhase", msg: redactErr(e?.message) })); };
   // One phase change: saved, then written to the approver log.
   const go = (day, phase, patch = {}) => {
     const next = save(transition(day, phase, clock(), patch));
+    notify(next, day.phase);
     audit(day.date, { event: "state", reason: oneLine(`${day.phase} -> ${phase}${patch.reason ? `: ${patch.reason}` : ""}`, 300), draft_episode_sha: day.draft?.episode_sha ?? null, cut_sha: day.cut?.cut_sha ?? null }, true);
     return next;
   };
@@ -105,7 +109,7 @@ export function createGate(deps) {
   // ---------- the tick ----------
   const tick = () => queue(async () => {
     const today = manilaDate(clock());
-    for (const date of [addDays(today, -1), today]) await advance(date);
+    for (const date of [addDays(today, -1), today]) { await advance(date); await summarize(date); }
   });
 
   const failures = new Map();
@@ -331,9 +335,9 @@ export function createGate(deps) {
       const post = live ?? await poster.createPost({ caption, file: d.publish.upload_file, page: cfg.poster.page_id, when: isoManila(whenMs) });
       d = { ...d, publish: { ...d.publish, post_id: post.id, adopted: !!live } };
     } catch (e) { save({ ...d, publish: { ...d.publish, last_error: redactErr(e.message) } }); log({ evt: "schedule_failed", msg: redactErr(e.message) }); throw e; } // the caller counts repeats and alerts
-    audit(date, { event: "scheduled", cut_sha: day.cut.cut_sha, draft_episode_sha: day.draft.episode_sha, reason: `post ${d.publish.post_id} for ${isoManila(whenMs)}` }, true);
+    audit(date, { event: dryRun ? "state" : "scheduled", cut_sha: day.cut.cut_sha, draft_episode_sha: day.draft.episode_sha, reason: `${dryRun ? "dry-run-day: would schedule " : ""}post ${d.publish.post_id} for ${isoManila(whenMs)}` }, true);
     to(d, "SCHEDULED");
-    await quiet(() => say(`Scheduled for ${pht(whenMs)}. /hold cancels it until ${pht(whenMs - HOLD_LEAD)}. Post id ${d.publish.post_id}.`), "scheduled notice");
+    await quiet(() => say(`${dryRun ? "DRY RUN, nothing is really scheduled. Would be scheduled" : "Scheduled"} for ${pht(whenMs)}. /hold cancels it until ${pht(whenMs - HOLD_LEAD)}. Post id ${d.publish.post_id}.`), "scheduled notice");
     return true;
   }
 
@@ -375,6 +379,11 @@ export function createGate(deps) {
 
   async function pollPost(day, to) {
     const sched = buildSchedule(day.date, cfg);
+    if (dryRun) { // nothing was posted and nothing will be: close the day without a `published` line in the approver log
+      audit(day.date, { event: "state", reason: `dry-run-day: would have published at ${pht(day.publish.when_ms)}; nothing was posted`, cut_sha: day.cut.cut_sha }, true);
+      to(day, "HELD", { reason: "dry-run-day: nothing was posted" });
+      return true;
+    }
     let post = null, err = null;
     try { post = await poster.getPost(day.publish.post_id); } catch (e) { err = e; }
     const now = clock();
@@ -407,7 +416,7 @@ export function createGate(deps) {
     const p = day.phase, date = day.date;
     if (p === "TAKEN_DOWN") return;
     if (["SKIPPED_PREFLIGHT", "SKIPPED_PIPELINE", "SKIPPED_MISSED_START"].includes(p)) { markDate(ledgerPath, date, "rejected"); return; }
-    const keepApproved = p === "PUBLISH_FAILED" || p === "PUBLISH_UNKNOWN" || p === "HELD";
+    const keepApproved = !dryRun && (p === "PUBLISH_FAILED" || p === "PUBLISH_UNKNOWN" || p === "HELD");
     for (const s of day.stories) {
       if (s.status === "REJECTED") markStory(ledgerPath, s.id, "blocked");
       else if (s.status === "APPROVED") { if (p === "PUBLISHED") markStory(ledgerPath, s.id, "published"); else if (!keepApproved) markStory(ledgerPath, s.id, "rejected"); }
@@ -424,12 +433,23 @@ export function createGate(deps) {
       PUBLISHED: `PUBLISHED ${day.date}. Post ${day.publish?.post_id}${day.publish?.result ? ` ${redactErr(JSON.stringify(day.publish.result), 300)}` : ""}`,
       EXPIRED: invalid ? `No publish today${why}. Nothing was posted.` : `No publish today (timeout)${why}. Nothing was posted.`, SKIPPED_BY_FOUNDER: "Today is skipped. Nothing was posted.",
       SKIPPED_PREFLIGHT: `No publish today: ${day.reason}`, SKIPPED_PIPELINE: `No publish today: pipeline ${day.reason ?? "failed"}`, SKIPPED_MISSED_START: `No publish today: gate did not start by ${cfg.schedule.start_not_after} (${day.reason}).`,
-      RENDER_FAILED: `No publish today: render failed${why}.`, PUBLISH_FAILED: `PUBLISH FAILED${why}. /retry works until ${cfg.schedule.hard_stop}.`, HELD: "Held. The scheduled post was cancelled.", TAKEN_DOWN: "Day marked TAKEN_DOWN.",
+      RENDER_FAILED: `No publish today: render failed${why}.`, PUBLISH_FAILED: `PUBLISH FAILED${why}. /retry works until ${cfg.schedule.hard_stop}.`, HELD: dryRun && String(day.reason).startsWith("dry-run") ? `DRY RUN COMPLETE for ${day.date}. Everything ran, nothing was posted, the approved stories are free again.` : "Held. The scheduled post was cancelled.", TAKEN_DOWN: "Day marked TAKEN_DOWN.",
       PUBLISH_UNKNOWN: `PUBLISH STATUS UNKNOWN${why}. The post MAY BE LIVE. Check the Facebook Page now, then send /confirm-published or /confirm-not-published. /retry is refused until you do.`,
     }[day.phase] ?? day.phase;
     await say(`${msg}${head}`);
     save({ ...day, finalized: true });
     return true;
+  }
+
+  // The 07:30 line: outcome and spend, once per day, only for a closed day.
+  async function summarize(date) {
+    if (!summary) return;
+    const day = loadDay(P.day(date));
+    if (!day || day.corrupt || day.summary_sent || !isTerminal(day) || !day.finalized || clock() < buildSchedule(date, cfg).hardStop) return;
+    const line = oneLine(summary(day), 600);
+    log({ evt: "summary", date, line });
+    await quiet(() => say(line), "summary");
+    save({ ...day, summary_sent: clock() });
   }
 
   // ---------- Telegram updates ----------
@@ -450,7 +470,7 @@ export function createGate(deps) {
     for (const l of r.logs) last = audit(date, { ...l, message_id: l.message_id ?? ev.messageId });
     if (day && r.day && r.day.phase !== day.phase) last = audit(date, { event: "state", reason: `${day.phase} -> ${r.day.phase}`, draft_episode_sha: day.draft?.episode_sha ?? null, cut_sha: day.cut?.cut_sha ?? null });
     let d = r.day;
-    if (d !== day && d) save(d);
+    if (d !== day && d) { save(d); if (day && d.phase !== day.phase) notify(d, day.phase); }
     if (ev.kind === "callback") await quiet(() => tg.answerCallback(ev.callbackId, r.answer), "answer callback");
     if (last) await quiet(() => say(`Logged #${last.seq}. Approver log head: ${last.head}`), "log head");
     for (const m of r.send) {
@@ -551,5 +571,5 @@ export function createGate(deps) {
     await say(`Takedown recorded for ${date}: ${ids.length} stories, ${n} ledger rows blocked, ${phaseNote}. The archive is kept. Now: confirm the post is gone from the Facebook Page, then see docs/takedown-runbook.md.`);
   }
 
-  return { tick, onUpdate, paths: P, _advance: (date) => queue(() => advance(date)) };
+  return { tick, onUpdate, drain: () => chain.then(() => {}), paths: P, _advance: (date) => queue(() => advance(date)) };
 }
