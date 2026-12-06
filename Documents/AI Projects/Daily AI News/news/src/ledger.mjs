@@ -2,7 +2,9 @@ import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } from "
 import { dirname } from "node:path";
 
 export const SEEN_DAYS = 30;
-export const STATES = ["drafted", "published", "rejected"];
+// rejected = free again. blocked = a human rejected it at the approval gate; taken_down = removed after a complaint. Both stay "seen" for 30 days.
+export const STATES = ["drafted", "published", "rejected", "blocked", "taken_down"];
+const SEEN_STATES = ["drafted", "published", "blocked", "taken_down"];
 
 const strs = (a) => Array.isArray(a) && a.every((x) => typeof x === "string");
 const realDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
@@ -41,12 +43,12 @@ export function readLedger(path, log) {
 
 const dayNum = (d) => Math.floor(Date.parse(`${d}T00:00:00Z`) / 86400e3);
 
-// Rows that make a story "seen": drafted or published within 30 days of the run date, before or after it. rejected = free again.
+// Rows that make a story "seen": drafted, published, blocked or taken_down within 30 days of the run date, before or after it. rejected = free again.
 export function seenRows(rows, date, { excludeDate = null } = {}) {
-  return rows.filter((r) => (r.state === "drafted" || r.state === "published") && r.date !== excludeDate && Math.abs(dayNum(date) - dayNum(r.date)) < SEEN_DAYS);
+  return rows.filter((r) => SEEN_STATES.includes(r.state) && r.date !== excludeDate && Math.abs(dayNum(date) - dayNum(r.date)) < SEEN_DAYS);
 }
 
-export const hasEpisodeRows = (rows, date) => rows.some((r) => r.date === date && (r.state === "drafted" || r.state === "published"));
+export const hasEpisodeRows = (rows, date) => rows.some((r) => r.date === date && SEEN_STATES.includes(r.state));
 export const hasPublishedRows = (rows, date) => rows.some((r) => r.date === date && r.state === "published");
 
 // One atomic rewrite: drop this date's drafted rows (and published ones with forcePublished), drop any older row sharing a
@@ -78,6 +80,22 @@ export function markDate(path, date, state) {
   const out = lines.map((l) => {
     const r = l.row;
     if (r && r.date === date && (r.state === "drafted" || (r.state === "published" && state === "rejected"))) { n++; return JSON.stringify({ ...r, state }); }
+    return l.raw;
+  });
+  if (n) writeAtomic(path, out);
+  return n;
+}
+
+// Gate: set one story (by id) to a state. Only drafted rows move to blocked|published|rejected, and only
+// published/drafted/blocked rows move to taken_down; a taken_down row never moves again. Returns rows changed.
+const FROM = { blocked: ["drafted"], published: ["drafted"], rejected: ["drafted"], taken_down: ["drafted", "published", "blocked"] };
+export function markStory(path, id, state) {
+  if (!FROM[state]) throw new Error("state must be blocked, published, rejected or taken_down");
+  const lines = readLines(path);
+  let n = 0;
+  const out = lines.map((l) => {
+    const r = l.row;
+    if (r && r.id === id && FROM[state].includes(r.state)) { n++; return JSON.stringify({ ...r, state }); }
     return l.raw;
   });
   if (n) writeAtomic(path, out);
