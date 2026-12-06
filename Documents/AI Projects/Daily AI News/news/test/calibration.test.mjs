@@ -102,8 +102,9 @@ const GOOD = {
   ],
   why: { text: "Other streaming services have not yet set policies for AI music.", n: 5 },
 };
-function run(spec, tweak) {
+function run(spec, tweak, setup) {
   const f = fakeAnthropic();
+  setup?.(f);
   f.state.write = ({ attempt }) => {
     const s = tweak ? tweak(structuredClone(spec), attempt) : spec;
     for (const l of [...s.sentences, s.why]) f.state.lineSrc.set(l.text, l.n);
@@ -115,15 +116,21 @@ function run(spec, tweak) {
   return processStoryHaiku(story(), { llm, cfg, args: { lang: "en" }, log: { warn() {}, info() {} }, bandTarget: 40 }).then((r) => ({ ...r, f }));
 }
 
-test("T7 copy flag fed back into regeneration with the copied span", async () => {
-  const r = await run(GOOD, (s, attempt) => {
-    if (attempt === 1) s.sentences[1].text = "Tidal said the ban covers every upload submitted by labels and independent artists.";
-    return s;
+test("T7 copy-only flag: the copied span goes to a targeted line rewrite (no whole-story regenerate); only that line changes", async () => {
+  const COPY = "Tidal said the ban covers every upload submitted by labels and independent artists.";
+  const REWRITTEN = "Labels and independent artists who upload to the service are all covered by the ban, Tidal said.";
+  const r = await run(GOOD, (s) => { s.sentences[1].text = COPY; return s; }, (f) => {
+    f.state.rewrite = ({ fixes }) => fixes.map((x) => ({ id: x.id, text: REWRITTEN }));
   });
   assert.ok(r.ok, JSON.stringify(r.detail));
-  assert.equal(r.f.state.writes.Rappler, 2);
-  const second = r.f.state.calls.filter((c) => c.system.includes("You write one story"))[1].messages[0].content;
-  assert.match(second, /the ban covers every upload submitted by labels and independent artists/);
+  assert.equal(r.f.state.writes.Rappler, 1);
+  const rw = r.f.state.calls.filter((c) => c.system.startsWith("You fix flagged lines"));
+  assert.equal(rw.length, 1);
+  assert.match(rw[0].messages[0].content, /FIX \[L2\] .*the ban covers every upload submitted by labels and independent artists/);
+  assert.match(rw[0].messages[0].content, /^L1: According to Rappler/m); // full script is context
+  assert.deepEqual(r.review.actions.map((x) => [x.action, x.round, x.fixed]), [["repair", 1, ["L2"]]]);
+  assert.equal(r.story.lines.find((l) => l.id === "L2").text, REWRITTEN);
+  assert.equal(r.story.lines.find((l) => l.id === "L3").text, GOOD.sentences[2].text); // unflagged lines untouched
 });
 
 // ---------- 3. Taglish / headline names ----------

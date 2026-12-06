@@ -313,7 +313,8 @@ test("C1d an unattributed allegation headline is flagged and regenerated; droppe
   const r = await run(mkStory({ members }), spec);
   assert.ok(r.review.flags.some((f) => f.kind === "allegation_attribution" && f.id === "H" && f.attempt === 1));
   assert.equal(r.ok, false);
-  assert.equal(r.f.state.writes.Rappler, 2);
+  assert.equal(r.f.state.writes.Rappler, 1); // headline: line repair (2 rounds), not a whole-story regenerate
+  assert.equal(r.review.actions.filter((x) => x.action === "repair").length, 2);
 });
 
 test("C1d2 story-level attribution: line 1 'According to <outlet>' covers later script lines (no flag, no regeneration)", async () => {
@@ -407,7 +408,8 @@ test("C3 verbatim copy: 8+ consecutive source words rejected, attributed quote <
   spec.sentences[3] = { text: "The app costs 99 pesos per month for each shop and works on any phone.", n: 4 };
   const r = await run(privStory(), spec, { band: 45 });
   assert.ok(r.review.flags.some((f) => f.kind === "copy" && f.id === "L4" && f.attempt === 1));
-  assert.equal(r.f.state.writes.Rappler, 2);
+  assert.equal(r.f.state.writes.Rappler, 1);
+  assert.equal(r.review.actions.filter((x) => x.action === "repair").length, 2);
   assert.ok(r.ok && !r.story.script.includes("works on any phone."));
 });
 

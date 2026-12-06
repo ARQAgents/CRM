@@ -23,6 +23,8 @@ export function fakeAnthropic() {
     throwWith: null,       // Error to throw from every call
     lineSrc: new Map(),    // written line text -> source sentence number, so the checker can cite support
     asserter: () => "reporter", // ({id, text}) => asserter string the checker returns
+    rewrite: null,         // ({outlet, fixes:[{id,text,reasons}], round}) => [{id,text,cite?}]: what the line-repair call returns (default: lines unchanged)
+    rewrites: 0,
     write: null,           // ({outlet, ss, parsed}) => parsed: tamper with what the writer returns
     usage: { input_tokens: 1000, output_tokens: 500 },
   };
@@ -33,10 +35,15 @@ export function fakeAnthropic() {
         if (state.throwWith) throw state.throwWith;
         const user = req.messages[0].content;
         const isWrite = req.system.includes("You write one story");
-        const outlet = (isWrite ? user.match(/^Outlet: (.*)$/m) : user.match(/^Outlet \(publisher of this article\): (.*)$/m))[1];
+        const outlet = (isWrite || req.system.startsWith("You fix flagged lines") ? user.match(/^Outlet: (.*)$/m) : user.match(/^Outlet \(publisher of this article\): (.*)$/m))[1];
         const ss = [...user.matchAll(/^\[S(\d+)\] (.*)$/gm)].map((m) => ({ n: Number(m[1]), text: m[2] }));
         let parsed;
-        if (isWrite) {
+        if (req.system.startsWith("You fix flagged lines")) {
+          const fixes = [...user.matchAll(/^FIX \[(H|L\d+|W)\] (.*?) \| cites (\S*) \| problems: (.*)$/gm)].map((m) => ({ id: m[1], text: m[2], cite: m[3].split(","), reasons: m[4] }));
+          const out = state.rewrite?.({ outlet, fixes, round: ++state.rewrites }) ?? fixes.map((f) => ({ id: f.id, text: f.text }));
+          for (const l of out) { const n = state.lineSrc.get(fixes.find((f) => f.id === l.id)?.text); if (n && !state.lineSrc.has(l.text)) state.lineSrc.set(l.text, n); }
+          parsed = { lines: out.map((l) => ({ cite: fixes.find((f) => f.id === l.id)?.cite ?? [], ...l })) };
+        } else if (isWrite) {
           state.writes[outlet] = (state.writes[outlet] ?? 0) + 1;
           const cap = Number(req.system.match(/-(\d+) words total/)?.[1] ?? 108);
           const wire = req.system.match(/The article is a (\S+) wire story republished by (.+?)\. /);

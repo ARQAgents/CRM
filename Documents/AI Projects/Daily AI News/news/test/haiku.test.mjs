@@ -116,33 +116,68 @@ test("an SDK error that echoes the key is scrubbed from output and files", async
 const metaStory = (outlet) => rd(join(out(), "episode.meta.json")).stories.find((s) => s.outlet === outlet);
 const first = (fn) => ({ outlet, id, text, attempt }) => fn({ outlet, id, text, attempt });
 
-test("repair: flagged sentence -> regenerate once with the reason, then kept", async () => {
-  fake.state.check = ({ outlet, id, attempt }) => (outlet === "Fixture Labs" && id === "L2" && attempt === 1 ? { verdict: "distorted", reason: "dropped the qualifier" } : null);
+const FL = "Fixture Labs";
+const fixed = (t) => /\btoday\.?$/.test(t);
+const touch = (t) => t.replace(/\.$/, "") + " today.";
+const rewriteCalls = () => fake.state.calls.filter((r) => r.system.startsWith("You fix flagged lines"));
+const repairs = () => metaStory(FL).review.actions.filter((x) => x.action === "repair");
+
+test("repair: flagged line -> round 1 rewrites only that line, re-checks only that line, other lines untouched", async () => {
+  fake.state.check = ({ outlet, id, text }) => (outlet === FL && id === "L2" && !fixed(text) ? { verdict: "distorted", reason: "dropped the qualifier" } : null);
+  fake.state.rewrite = ({ fixes }) => fixes.map((f) => ({ id: f.id, text: touch(f.text) }));
   const { code } = await cli("run");
   assert.equal(code, 0);
-  assert.equal(fake.state.writes["Fixture Labs"], 2);
-  const regen = fake.state.calls.filter((r) => r.messages[0].content.includes("Outlet: Fixture Labs") && r.messages[0].content.includes("previous attempt was rejected"));
-  assert.equal(regen.length, 1);
-  assert.match(regen[0].messages[0].content, /sentence 2 .*dropped the qualifier/);
-  const r = metaStory("Fixture Labs").review;
-  assert.equal(r.flags.length, 1);
-  assert.deepEqual(r.flags[0], { ...r.flags[0], attempt: 1, id: "L2", source: "checker", kind: "distorted", reason: "dropped the qualifier" });
-  assert.equal(r.actions[0].action, "regenerate");
-  assert.equal(rd(join(out(), "run.log.json")).write.review.find((x) => x.outcome === "kept" && x.flags.length).flags.length, 1);
+  assert.equal(fake.state.writes[FL], 1); // no whole-story regenerate
+  const rc = rewriteCalls().filter((r) => r.messages[0].content.includes("Outlet: " + FL));
+  assert.equal(rc.length, 1);
+  assert.match(rc[0].messages[0].content, /FIX \[L2\] .*problems: dropped the qualifier/);
+  assert.equal((rc[0].messages[0].content.match(/^FIX /gm) ?? []).length, 1);
+  const rechecks = fake.state.calls.filter((r) => r.system.includes("strict fact-checker") && r.messages[0].content.includes("Outlet (publisher of this article): " + FL));
+  assert.equal(rechecks.length, 2); // full check + re-check
+  assert.deepEqual([...rechecks[1].messages[0].content.matchAll(/^\[(H|L\d+|W)\] /gm)].map((m) => m[1]), ["L2"]);
+  const [r1] = repairs();
+  assert.deepEqual({ round: r1.round, ids: r1.ids, rewritten: r1.rewritten, fixed: r1.fixed }, { round: 1, ids: ["L2"], rewritten: ["L2"], fixed: ["L2"] });
+  assert.ok(Math.abs(r1.usd - 0.0007) < 1e-9, "one rewrite + one re-check call = 2 x $0.00035");
+  assert.equal(repairs().length, 1);
+  const lines = rd(join(out(), "episode.meta.json")).stories.find((x) => x.outlet === FL).lines;
+  assert.ok(fixed(lines.find((l) => l.id === "L2").text));
+  assert.ok(lines.filter((l) => l.id !== "L2").every((l) => !fixed(l.text)));
+  const flags = metaStory(FL).review.flags;
+  assert.deepEqual(flags.map((f) => [f.attempt, f.round ?? 0, f.id]), [[1, 0, "L2"]]);
 });
 
-test("repair: still flagged after regenerate -> sentence dropped, story kept", async () => {
-  fake.state.check = ({ outlet, id }) => (outlet === "Fixture Labs" && id === "L3" ? { verdict: "unsupported", reason: "invented claim" } : null);
-  const { code } = await cli("run");
-  assert.equal(code, 0);
-  assert.equal(fake.state.writes["Fixture Labs"], 2); // never a third write
-  const r = metaStory("Fixture Labs").review;
+test("repair: round 1 still bad, round 2 fixes it", async () => {
+  let n = 0;
+  fake.state.check = ({ outlet, id, text }) => (outlet === FL && id === "L2" && !/today today\.?$/.test(text) ? { verdict: "distorted", reason: "meaning drift" } : null);
+  fake.state.rewrite = ({ fixes }) => (n++, fixes.map((f) => ({ id: f.id, text: touch(f.text) })));
+  assert.equal((await cli("run")).code, 0);
+  assert.equal(fake.state.writes[FL], 1);
+  const rs = repairs();
+  assert.deepEqual(rs.map((x) => [x.round, x.fixed.length]), [[1, 0], [2, 1]]);
+  assert.ok(rs.every((x) => Math.abs(x.usd - 0.0007) < 1e-9));
+  assert.ok(!metaStory(FL).review.actions.some((x) => x.action === "drop_sentences"));
+});
+
+test("repair: still failing after 2 rounds -> drop_sentences fallback, never a third round or a regenerate", async () => {
+  fake.state.check = ({ outlet, id }) => (outlet === FL && id === "L3" ? { verdict: "unsupported", reason: "invented claim" } : null);
+  fake.state.rewrite = ({ fixes }) => fixes.map((f) => ({ id: f.id, text: touch(f.text) }));
+  assert.equal((await cli("run")).code, 0);
+  assert.equal(fake.state.writes[FL], 1);
+  assert.equal(repairs().length, 2);
+  const r = metaStory(FL).review;
   const drop = r.actions.find((a) => a.action === "drop_sentences");
   assert.deepEqual(drop.ids, ["L3"]);
   assert.ok(drop.remaining >= 3);
-  const ep = rd(join(out(), "episode.json"));
-  const story = ep.stories.find((s) => s.sources[0] === "Fixture Labs");
+  const story = rd(join(out(), "episode.json")).stories.find((s) => s.sources[0] === FL);
   assert.ok(story.script.startsWith("According to Fixture Labs"));
+});
+
+test("repair: attribution line L1 flagged -> whole-story regenerate, not line repair", async () => {
+  fake.state.check = ({ outlet, id, attempt }) => (outlet === FL && id === "L1" && attempt === 1 ? { verdict: "distorted", reason: "wrong source" } : null);
+  assert.equal((await cli("run")).code, 0);
+  assert.equal(fake.state.writes[FL], 2);
+  assert.equal(rewriteCalls().filter((r) => r.messages[0].content.includes("Outlet: " + FL)).length, 0);
+  assert.equal(metaStory(FL).review.actions[0].action, "regenerate");
 });
 
 test("repair: headline flagged twice -> story dropped, next candidate promoted, flags recorded", async () => {
@@ -166,18 +201,20 @@ test("repair: too many flagged sentences -> story dropped (not enough left)", as
 });
 
 for (const lang of ["en", "taglish"]) {
-  test(`why (${lang}): flagged once -> regenerated; flagged twice -> neutral template, never an unsupported why`, async () => {
-    fake.state.check = ({ outlet, id, attempt }) => (outlet === "Fixture Labs" && id === "W" && attempt === 1 ? { verdict: "unsupported", reason: "advice" } : null);
+  test(`why (${lang}): flagged once -> rewritten; flagged through 2 rounds -> neutral template, never an unsupported why`, async () => {
+    fake.state.check = ({ outlet, id, text }) => (outlet === "Fixture Labs" && id === "W" && !fixed(text) ? { verdict: "unsupported", reason: "advice" } : null);
+    fake.state.rewrite = ({ fixes }) => fixes.map((f) => ({ id: f.id, text: touch(f.text) }));
     assert.equal((await cli("run", ["--lang", lang])).code, 0);
-    assert.equal(fake.state.writes["Fixture Labs"], 2);
+    assert.equal(fake.state.writes["Fixture Labs"], 1);
     const ep1 = rd(join(out(), "episode.json"));
     const tpl = loadConfig().templates[lang].why_fallback;
     assert.ok(!ep1.stories.some((s) => s.why === tpl));
 
     dir = mkdtempSync(join(tmpdir(), "haiku-")); fake = fakeAnthropic();
     fake.state.check = ({ outlet, id }) => (outlet === "Fixture Labs" && id === "W" ? { verdict: "unsupported", reason: "advice" } : null);
+    fake.state.rewrite = ({ fixes }) => fixes.map((f) => ({ id: f.id, text: touch(f.text) }));
     assert.equal((await cli("run", ["--lang", lang])).code, 0);
-    assert.equal(fake.state.writes["Fixture Labs"], 2);
+    assert.equal(fake.state.writes["Fixture Labs"], 1);
     const s = rd(join(out(), "episode.json")).stories.find((x) => x.sources[0] === "Fixture Labs");
     assert.equal(s.why, tpl);
     assert.ok(metaStory("Fixture Labs").review.actions.some((a) => a.action === "why_fallback"));
