@@ -1,5 +1,6 @@
 import { createReadStream, statSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { redactErr } from "./text.mjs";
 
 // Client for the local social-poster (127.0.0.1:3100). Facebook credentials live in the poster, never here.
 // Poster contract (from its server.js): no Origin header, JSON content-type; POST /api/upload raw mp4 + x-filename -> {file};
@@ -14,10 +15,10 @@ export function createPoster({ baseUrl, fetchImpl = globalThis.fetch, timeoutMs 
     let res;
     try {
       res = await fetchImpl(`${baseUrl}${path}`, { method, headers: { ...(json ? { "content-type": "application/json" } : {}), ...headers }, body: json ? JSON.stringify(json) : body, signal: AbortSignal.timeout(timeout), ...(duplex ? { duplex } : {}) });
-    } catch (e) { throw new PosterError(`poster unreachable: ${e?.message ?? e}`); }
+    } catch (e) { throw new PosterError(`poster unreachable: ${redactErr(e?.message ?? e)}`); }
     const text = await res.text();
     let data = null; try { data = text ? JSON.parse(text) : null; } catch { /* non-JSON body */ }
-    if (!res.ok) throw new PosterError(`poster ${method} ${path} -> ${res.status} ${(data?.error ?? text).slice(0, 200)}`, res.status);
+    if (!res.ok) throw new PosterError(`poster ${method} ${path} -> ${res.status} ${redactErr(data?.error ?? text)}`, res.status);
     return data;
   }
   const listPosts = async () => { const d = await req("/api/posts"); return Array.isArray(d) ? d : d?.posts ?? []; };

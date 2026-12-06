@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { renameRetry } from "./state.mjs";
 import { dirname } from "node:path";
 import { splitText } from "./text.mjs";
+import { randomInt } from "node:crypto";
 
 // Telegram over plain fetch. The bot token is in every request URL, and Node's fetch errors can embed the URL,
 // so nothing thrown from here ever carries the raw error text: it is rebuilt and scrubbed first.
@@ -42,12 +43,12 @@ export function createTg({ token, baseUrl = "https://api.telegram.org", fetchImp
     // Returns the id of every chunk; the keyboard rides on the last one. Throws after `tries` failures; nothing is stored by the caller before this resolves.
     async send(chatId, text, { markup = null } = {}) {
       const parts = splitText(text);
-      const ids = [];
+      const ids = []; let date = null;
       for (const [i, part] of parts.entries()) {
         const m = await retrying(() => call("sendMessage", { chat_id: chatId, text: part, disable_web_page_preview: true, ...(markup && i === parts.length - 1 ? { reply_markup: markup } : {}) }));
-        ids.push(m.message_id);
+        ids.push(m.message_id); date = m.date ? m.date * 1000 : null; // Telegram's own clock
       }
-      return { ids, last: ids.at(-1) };
+      return { ids, last: ids.at(-1), date };
     },
     answerCallback: (id, text = "") => call("answerCallbackQuery", { callback_query_id: id, text: text.slice(0, 200) }),
     editMarkup: (chatId, messageId, markup) => call("editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: markup ?? { inline_keyboard: [] } }),
@@ -100,15 +101,26 @@ export function createPoller({ tg, offsetPath, onUpdate, onError = () => {}, tim
   };
 }
 
-// Setup helper: wait for the next message to the bot and report who sent it, so the founder can fill TELEGRAM_APPROVER_ID himself.
-export async function whoami(tg, { maxPolls = 12, timeout = 25 } = {}) {
+// Setup helper, in two steps so nobody else can become the approver: (1) the first PRIVATE chat message names a candidate;
+// (2) a one-time code is shown to the operator (onCode, e.g. printed in the terminal) and the candidate must send it back.
+// A message from any second sender, in any chat, aborts. Returns the confirmed sender, or null if nothing arrived in time.
+export async function whoami(tg, { maxPolls = 12, timeout = 25, onCode = () => {}, makeCode = () => String(randomInt(100000, 1000000)) } = {}) {
+  const senders = new Set();
+  let offset = 0, candidate = null, code = null;
   for (let i = 0; i < maxPolls; i++) {
-    const ups = await tg.getUpdates({ offset: 0, timeout });
-    const u = ups.findLast((x) => x.message?.from);
-    if (u) {
-      await tg.getUpdates({ offset: u.update_id + 1, timeout: 0 }); // acknowledge it
-      const f = u.message.from;
-      return { id: f.id, name: [f.first_name, f.last_name].filter(Boolean).join(" "), username: f.username ?? null, chat_type: u.message.chat.type };
+    const ups = await tg.getUpdates({ offset, timeout });
+    for (const u of ups) {
+      offset = Math.max(offset, u.update_id + 1);
+      const m = u.message;
+      if (!m?.from) continue;
+      senders.add(m.from.id);
+      if (senders.size > 1) throw new Error("more than one distinct sender wrote to the bot during setup: aborting. Make sure only you have the bot's link, then run whoami again.");
+      if (m.chat?.type !== "private") continue;
+      if (!candidate) { candidate = m.from; code = makeCode(); onCode(code); continue; }
+      if (String(m.text ?? "").trim() === code) {
+        await tg.getUpdates({ offset, timeout: 0 }); // acknowledge
+        return { id: candidate.id, name: [candidate.first_name, candidate.last_name].filter(Boolean).join(" "), username: candidate.username ?? null, chat_type: m.chat.type };
+      }
     }
   }
   return null;
