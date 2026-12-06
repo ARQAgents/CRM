@@ -5,7 +5,7 @@
 import { readFileSync, writeFileSync, mkdirSync, cpSync, existsSync, rmSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execSync } from "node:child_process";
+import { execSync, execFileSync } from "node:child_process";
 import { validateEpisode } from "./validate.mjs";
 import { W, H, introScene, storyScene, bridgeScene, outroScene, captionsScene, backdropScene, chromeScene } from "./templates.mjs";
 
@@ -45,11 +45,17 @@ const voiceWav = join(OUT, "assets", "voice.wav");
 let meta;
 if (flags.has("--skip-tts") && existsSync(join(OUT, "assets", "voice.captions.json"))) {
   meta = JSON.parse(readFileSync(join(OUT, "assets", "voice.captions.json"), "utf8"));
+} else if (!flags.has("--tts-only")) {
+  // TTS runs in its own process so the ONNX model's memory is released before check/render start headless Chrome
+  // (on the 8 GB G7 the two together ran out of commit memory: "Zone Allocation failed").
+  execFileSync(process.execPath, [fileURLToPath(import.meta.url), ...args.filter((a) => a !== "--render" && a !== "--skip-tts"), "--tts-only"], { stdio: "inherit" });
+  meta = JSON.parse(readFileSync(join(OUT, "assets", "voice.captions.json"), "utf8"));
 } else {
   const { synthesize } = await import("../tts/tts.mjs");
   const t0 = Date.now();
   meta = await synthesize(script, voiceWav, { lang: ep.lang || "en", onProgress: (d, n) => process.stdout.write(`\r  voice ${d}/${n}`) });
   console.log(`\n  voice: ${meta.duration}s (${((Date.now() - t0) / 1000).toFixed(0)}s to render)`);
+  process.exit(0);
 }
 const caps = meta.captions.map((c) => ({ ...c, start: c.start + VOICE_OFFSET, end: c.end + VOICE_OFFSET }));
 if (Math.max(...caps.map((c) => c.p)) !== blocks.length - 1) throw new Error("paragraph count mismatch between script and voice");
