@@ -6,3 +6,6 @@ data/llm-spend.json.tmp
 data/llm-spend.init
 data/llm-spend.json.lock
 data/*.tmp
+.env
+.env.*
+!.env.example
