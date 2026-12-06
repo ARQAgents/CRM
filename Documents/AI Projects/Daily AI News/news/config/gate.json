@@ -13,7 +13,7 @@
     "recheck_lead_min": 5,
     "reminders_before_cutoff_min": [15, 5]
   },
-  "render": { "p95_min": 30, "measured": false, "upload_min": 5, "safety_min": 10 },
+  "render": { "p95_min": 35, "measured": false, "upload_min": 5, "safety_min": 10 },
   "pipeline": { "timeout_min": 20 },
   "min_approved": 3,
   "min_review_window_min": 30,
@@ -21,5 +21,5 @@
   "preflight": { "min_free_gb": 10, "token_warn_days": 7 },
   "retention": { "long_days": 730, "short_days": 90, "apply": false, "poster_uploads_dir": null },
   "editor": { "enabled": false },
-  "poster": { "base_url": "http://127.0.0.1:3100", "page_id": null, "poll_sec": 30 }
+  "poster": { "base_url": "http://127.0.0.1:3100", "page_id": "1093502150519739", "poll_sec": 30 }
 }
