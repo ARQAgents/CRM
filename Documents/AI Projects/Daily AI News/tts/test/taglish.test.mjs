@@ -23,7 +23,8 @@ test("routing: Tagalog by default; english-in-taglish words, acronyms and digits
   // capitalised mid-sentence words are Tagalog, not eSpeak
   assert.equal(await P("Ang Pilipino ay nasa Lunes."), "aŋ piliˈpino aɪ ˈnasa ˈlunes.");
   // an unknown word is read with Tagalog rules
-  assert.equal(await P("bulaklak"), "buˈlaklak");
+  assert.equal(await P("tipaluma"), "tipaˈluma");   // not in any lexicon: penult default
+  assert.equal(await P("bulaklak"), "bulakˈlak"); // Wiktionary: final stress
 });
 
 test("default variant lp: length only on open non-final stressed vowels; glottal kept only between identical vowels", async () => {
@@ -46,7 +47,7 @@ test("Tagalog rules: plain vowels, no length marks, tap r, hard g, ai/au not dip
   assert.equal(tagalogG2P("babae"), "baˈbaʔe");
   assert.equal(tagalogG2P("bahay"), "ˈbahaɪ");
   assert.equal(tagalogG2P("araw"), "ˈaɾaʊ");
-  assert.equal(tagalogG2P("gitna"), "ˈɡitna");
+  assert.equal(tagalogG2P("gitna"), "ɡitˈna");   // Wiktionary: gitná
   assert.equal(tagalogG2P("probinsya"), "pɾoˈbinʃa");
 });
 

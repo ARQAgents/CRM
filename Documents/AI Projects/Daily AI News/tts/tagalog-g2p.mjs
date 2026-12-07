@@ -1,7 +1,7 @@
 // Rule-based Tagalog G2P for words that are not in the lexicon (Mayumi's rules.md): plain a e i o u, tap r, ʔ between
 // vowels, ˈ only. Stress is penultimate unless the ROOT is final-stressed: prefixes, infixes, reduplication, linkers and
 // the suffixes -an/-han/-in/-hin never change the root's penult/final class.
-import { LEXICON } from "./lexicon-data.mjs";
+import { LEXICON, STEMS } from "./lexicon-data.mjs";
 
 const VOW = "aeiou";
 const isV = (c) => c !== undefined && VOW.includes(c);
@@ -34,6 +34,8 @@ export function rootClass(w, depth = 0) {
   const ipa = LEXICON.get(w);
   if (ipa) return classFromIpa(ipa);
   if (depth > 3) return null;
+  const root = STEMS.get(w);                               // offline stemmer result (word not in the lexicon)
+  if (root) { const k = rootClass(root, depth + 1); if (k) return k; }
   for (const c of candidates(w)) { const k = rootClass(c, depth + 1); if (k) return k; }
   return null;
 }

@@ -12,6 +12,8 @@ for d in sys.argv[1:]:
         p = OUT / "eval_wavs_tl" / d / f"{i}.wav"
         if not p.exists(): continue
         with torch.no_grad(): e = embed(read_wav(p)).cpu().numpy()
+        if i not in emb:                                    # held-out lines have no cached embedding: embed his real take
+            with torch.no_grad(): emb[i] = embed(read_wav(DATA / "wav" / f"{i}.wav")).cpu().numpy()
         grp = "eval-en" if i in ev and ev[i]["cat"] == "english" else "eval-tl" if i in ev else "dev"
         rows.setdefault(grp, []).append((float(e @ c), float(e @ emb[i])))
     print(f"{d:22}" + "  ".join(f"{g}: centroid {np.mean([a for a,_ in v]):.3f} paired {np.mean([b for _,b in v]):.3f}" for g, v in sorted(rows.items())))

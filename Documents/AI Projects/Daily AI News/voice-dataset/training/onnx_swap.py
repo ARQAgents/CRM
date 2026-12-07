@@ -70,14 +70,21 @@ ck = torch.load(sys.argv[1], map_location="cpu")
 ft = KModel(cfg, hf_hub_download("hexgrad/Kokoro-82M", "kokoro-v1_0.pth")).eval()
 ft.predictor.load_state_dict(ck["predictor"]); ft.decoder.load_state_dict(ck["decoder"])
 T1 = fused_tensors(ft)
-n_sw = 0
+n_sw = 0; written = set()
 for init in g.graph.initializer:
     hit = match.get(init.name)
     if not hit or len(set(hit)) != 1 and not all(np.array_equal(T0[h], T0[hit[0]]) for h in hit): continue
     t = hit[0]
     if np.array_equal(T0[t], T1[t]): continue
     new = T1[t].reshape(numpy_helper.to_array(init).shape).astype(np.float32)
-    init.CopyFrom(numpy_helper.from_array(new, init.name)); n_sw += 1
+    init.CopyFrom(numpy_helper.from_array(new, init.name)); n_sw += 1; written.add(t)
 print("swapped initializers:", n_sw)
+def src(k):                                            # raw tensors a derived key stands for
+    if k.endswith("::T"): return {k[:-3]}
+    if k.endswith(("::W", "::R", "::B")): pre = k.split("::")[0]; return {x for x in T0 if x.startswith(pre) and "::" not in x and ("weight_ih" in x or "weight_hh" in x or "bias_" in x)}
+    return {k}
+done = set().union(*[src(k) for k in written]) if written else set()
+miss = [k for k in T0 if "::" not in k and k.startswith(("predictor.", "decoder.")) and not np.array_equal(T0[k], T1[k]) and k not in done]
+print("CHANGED BUT NOT WRITTEN INTO ONNX:", len(miss), miss[:20])
 onnx.save(g, sys.argv[2], save_as_external_data=False)
 print("wrote", sys.argv[2])

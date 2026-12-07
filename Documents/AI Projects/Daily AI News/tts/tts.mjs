@@ -11,7 +11,12 @@ import { taglishToPhonemes } from "./taglish.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 if (process.env.KOKORO_CACHE) env.cacheDir = process.env.KOKORO_CACHE; // put the model on D: on the G7
 
-const MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX";
+let MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX";
+// KOKORO_MODEL_DIR=<folder with config.json, tokenizer*.json, onnx/model.onnx>: load a local (e.g. fine-tuned, weight-swapped) model instead of the hub one. Off by default.
+if (process.env.KOKORO_MODEL_DIR) {
+  const d = process.env.KOKORO_MODEL_DIR.replace(/[\\/]+$/, "");
+  env.localModelPath = dirname(d); env.allowRemoteModels = false; MODEL_ID = d.split(/[\\/]/).pop();
+}
 export const DEFAULTS = { voice: "af_heart", speed: 1.0, lang: "en", dtype: "fp32", sentencePause: 0.28, paragraphPause: 0.7 };
 
 const ABBREV = new Set(["Mr.", "Mrs.", "Ms.", "Dr.", "Jr.", "Sr.", "St.", "vs.", "Inc.", "Corp.", "Co.", "U.S.", "U.K.", "No.", "e.g.", "i.e."]);

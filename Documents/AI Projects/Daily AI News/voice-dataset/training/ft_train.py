@@ -6,19 +6,22 @@ the ORIGINAL model's predicted durations; torchcrepe F0; his waveform for the sa
 English takes are mixed in (replay) so English keeps working; the 80 dev/eval lines are never trained on.
 usage: python ft_train.py <minutes> [lr] [tag]     -> out/ft/<tag>_best.pt (predictor+decoder+delta state), <tag>_last.pt, <tag>_log.json
 Local only: checkpoints and audio never leave ARQ Voice Training/."""
+import os
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 import csv, math, random, sys, time
 import torch.nn.functional as F
 import torchaudio
 from klib import *
 
 MIN = float(sys.argv[1]); LR = float(sys.argv[2]) if len(sys.argv) > 2 else 5e-5; TAG = sys.argv[3] if len(sys.argv) > 3 else "ft"
+INIT = sys.argv[4] if len(sys.argv) > 4 else None     # resume from a checkpoint (predictor/decoder/delta)
 FT = OUT / "ft"; FPS = 40; HOP = 600
 ph = {x["id"]: x for x in json.load(open(OUT / "phonemes_v2.json", encoding="utf8"))}
 align = json.load(open(FT / "align.json"))
 man = {r["id"]: r for r in csv.DictReader(open(DATA / "manifest.csv", encoding="utf8"))}
 held = {x["id"] for x in json.load(open(OUT / "tl_all70.json", encoding="utf8"))}      # 30 eval + 50 dev: never trained on
 ids_all = [i for i in man if i in ph and i in align and i not in held and len(ph[i]["segs"]) == 1 and len(ph[i]["segs"][0]["ids"]) <= 140
-           and float(man[i]["dur"]) <= 9.5 and man[i]["split"] == "train"]
+           and float(man[i]["dur"]) <= 8.0 and man[i]["split"] == "train"]
 rng = random.Random(7); rng.shuffle(ids_all)
 val_ids = ids_all[:24]; train_ids = ids_all[24:]
 print(len(train_ids), "train items,", len(val_ids), "val; english:", sum(man[i]["category"] == "english" for i in train_ids), flush=True)
@@ -49,6 +52,9 @@ with torch.no_grad():
         ids = ph[i]["segs"][0]["ids"]; row = cur[min(len(ids) - 2, 509)]
         x, n, mask, d, s, h = forward_dur(ids, row)
         orig_dur[i] = torch.sigmoid(m.predictor.duration_proj(h)).sum(-1)[0].float().cpu().numpy()
+
+if INIT:                                                       # after orig_dur: word splits always use the ORIGINAL model's proportions
+    ck = torch.load(INIT); m.predictor.load_state_dict(ck["predictor"]); m.decoder.load_state_dict(ck["decoder"]); delta.data.copy_(ck["delta"].to(DEV))
 
 def targets(i):
     """integer durations per token (len(ids)), region start (s), F0 target (2F), wav target (F*600) -- or None if the alignment is unusable."""
@@ -126,7 +132,11 @@ while time.time() - t0 < MIN * 60:
     step += 1; opt.zero_grad(); run = np.zeros(3)
     batch = [rng.choice(train_ids) for _ in range(ACC)]
     for i in batch:
-        loss, parts = step_loss(i); scaler.scale(loss / ACC).backward(); run += np.array(parts) / ACC
+        try:
+            loss, parts = step_loss(i); scaler.scale(loss / ACC).backward(); run += np.array(parts) / ACC
+        except (torch.OutOfMemoryError, RuntimeError) as e:       # AcceleratorError "CUDA error: out of memory" surfaces from backward
+            if "out of memory" not in str(e): raise
+            print("OOM on", i, "- skipped", flush=True); torch.cuda.empty_cache()
     scaler.unscale_(opt); torch.nn.utils.clip_grad_norm_(params, 1.0); scaler.step(opt); scaler.update()
     if step % 40 == 0:
         v = val(); log.append(dict(step=step, train=run.tolist(), val=v.tolist(), sec=int(time.time() - t0)))

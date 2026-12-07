@@ -1,6 +1,6 @@
 """Stage 0 re-optimisation with the CORRECTED Tagalog front end (phase 2).
 Same objective as stage0_optimize.py (ECAPA similarity to the founder centroid, 256-d shared offset on the am_liam pack), but:
-  - phonemes come from out/phonemes_v2.json (re-exported with the new front end), not the old phonemes.json;
+  - phonemes come from out/phonemes_v3.json (re-exported with the new front end), not the old phonemes.json;
   - the offset starts at the current stage-0 offset and is L2-anchored to it (small steps, no re-learning from zero);
   - batches are 3 Tagalog/Taglish/numbers lines + 1 English line (English guard: English similarity is trained too, and
     the result is accepted only if held-out English CER does not regress -- checked by tl_cer70.py afterwards);
@@ -12,7 +12,7 @@ from klib import *
 budget = 60 * float(sys.argv[1]) if len(sys.argv) > 1 else 900
 ANCHOR = float(sys.argv[2]) if len(sys.argv) > 2 else 0.05
 LR, EVAL_EVERY, PATIENCE = 0.002, 25, 4
-ph = {x["id"]: x for x in json.load(open(OUT / "phonemes_v2.json", encoding="utf8"))}
+ph = {x["id"]: x for x in json.load(open(OUT / "phonemes_v3.json", encoding="utf8"))}
 man = list(csv.DictReader(open(DATA / "manifest.csv", encoding="utf8")))
 z = np.load(OUT / "founder_emb.npz"); emb = dict(zip(z["ids"], z["E"]))
 dev = {x["id"] for x in json.load(open(OUT / "tl_dev_lines.json", encoding="utf8"))}
