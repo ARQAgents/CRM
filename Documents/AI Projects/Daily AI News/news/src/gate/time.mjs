@@ -33,5 +33,7 @@ export function assertSchedule(cfg) {
   if (!Array.isArray(s.reminders)) throw new Error("config schedule.reminders must be a list of HH:MM times");
   s.reminders.forEach((v, i) => { hhmm(v, `reminders[${i}]`); if (i && v <= s.reminders[i - 1]) throw new Error("config schedule.reminders must be ascending"); });
   for (const k of ["recheck_lead_min", "publish_grace_min"]) if (!(s[k] > 0)) throw new Error(`config schedule.${k} must be a positive number`);
+  if (!(cfg.publish?.lead_min >= 10)) throw new Error("config publish.lead_min must be at least 10 (minutes between the finished upload and the post: time for /hold)");
+  if (!(cfg.render?.max_age_h > 0)) throw new Error("config render.max_age_h must be a positive number of hours");
   for (const k of ["p95_min", "upload_min", "safety_min"]) if (!(cfg.render?.[k] > 0)) throw new Error(`config render.${k} must be a positive number`);
 }

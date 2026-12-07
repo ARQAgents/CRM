@@ -7,6 +7,10 @@ import { setStory, transition } from "./state.mjs";
 // ctx: {now, sched, cfg}. Every callback gets an answer. Stale or foreign taps change nothing.
 export const newNonce = () => randomBytes(2).toString("hex");
 const none = (day, answer = "") => ({ day, answer, send: [], logs: [], effects: [] });
+// /retry works until publish_grace_min after the day's post time (or after the failure when it never had one).
+export const retryDeadline = (day, cfg) => (day.publish?.when_ms ?? day.phase_started_at ?? 0) + cfg.schedule.publish_grace_min * 60e3;
+// A day that already got its end-of-day summary and is reopened by the founder reports its final outcome as an UPDATE.
+const reopen = (day) => ({ finalized: false, summary_sent: null, reopened: !!day.summary_sent || !!day.reopened });
 const approvedOf = (day) => day.stories.filter((s) => s.status === "APPROVED");
 
 const storyLog = (day, s, event, extra = {}) => ({ event, story_id: s.id, text_sha256: s.story_sha, archive_sha256: s.archive_sha, draft_episode_sha: day.draft?.episode_sha, ...extra });
@@ -107,26 +111,29 @@ function command(day, text, ctx) {
       if (!day || !["AWAITING_APPROVAL", "CUT_PROPOSED"].includes(day.phase)) return say("Nothing is waiting for a decision.");
       return say("Resending. Old buttons no longer work.", { effects: [{ type: "resend_pending" }] });
     case "/hold":
+      if (day?.phase === "RENDERED" && !day.publish?.intent_at) return say("Held before anything was posted. Day skipped.", { day: transition(day, "SKIPPED_BY_FOUNDER", ctx.now), logs: [{ event: "hold", reason: "/hold before the post was created", draft_episode_sha: day.draft?.episode_sha, cut_sha: day.cut?.cut_sha }] });
+      if (day?.phase === "RENDERED") return say("A post may already exist (it is being created). Check the Facebook Page and the poster; /takedown if it is live.");
       if (day?.phase !== "SCHEDULED") return say("Nothing is scheduled.");
       if (ctx.now >= day.publish.when_ms - 120e3) return say("Too late to cancel safely: the post goes live within 2 minutes (or already has). Delete it on the Facebook Page yourself and check it.");
       return say("Cancelling the scheduled post...", { effects: [{ type: "hold" }] });
     case "/skip": {
       if (!day || day.phase === "SCHEDULED") return say(day ? "Use /hold to cancel a scheduled post." : "No day started yet.");
-      try { return say("Today is skipped. No post.", { day: transition(day, "SKIPPED_BY_FOUNDER", ctx.now), logs: [{ event: "skipped", reason: "/skip", draft_episode_sha: day.draft?.episode_sha }] }); } catch { return say(`Cannot skip from ${day.phase}.`); }
+      if (day.phase === "RENDERED" && day.publish?.intent_at) return say("A post may already exist (it was being created). Do not /skip: check the Facebook Page and the poster, use /hold if it is still scheduled, /takedown if it is live.");
+      try { return say("Today is skipped. No post.", { day: transition(day, "SKIPPED_BY_FOUNDER", ctx.now), logs: [{ event: "skipped", reason: "/skip", draft_episode_sha: day.draft?.episode_sha }], effects: day.phase === "RENDERING" && day.render?.pid != null ? [{ type: "kill_render" }] : [] }); } catch { return say(`Cannot skip from ${day.phase}.`); }
     }
     case "/retry": {
       if (day?.phase === "PUBLISH_UNKNOWN") return say("Not retrying: the outcome is unconfirmed and the post may be live. Check the Page, then /confirm-published or /confirm-not-published.");
       if (day?.phase !== "PUBLISH_FAILED") return say("No failed publish to retry.");
       if (!day.render?.mp4_sha) return say("No rendered video to publish.");
-      const until = (day.publish?.when_ms ?? day.phase_started_at) + ctx.cfg.schedule.publish_grace_min * 60e3; // the retry window closes publish_grace_min after the planned post time
+      const until = retryDeadline(day, ctx.cfg);
       if (ctx.now >= until) return say(`Retry window (${ctx.cfg.schedule.publish_grace_min} min after the scheduled time) is over: not auto-published. Post manually if you still want it.`);
       if (ctx.now + 120e3 > until - 120e3) return say("Too close to the end of the retry window: a retry would be scheduled too late. Post manually if you still want it.");
-      return say("Retrying: scheduling the post for 2 minutes from now.", { day: transition({ ...day, finalized: false, summary_sent: null, publish: { ...day.publish, retry_when: ctx.now + 120e3, post_id: null, result: null } }, "RENDERED", ctx.now), logs: [{ event: "retry", reason: "/retry" }] });
+      return say("Retrying: scheduling the post for 2 minutes from now.", { day: transition({ ...day, ...reopen(day), publish: { ...day.publish, retry_when: ctx.now + 120e3, post_id: null, result: null, intent_at: null } }, "RENDERED", ctx.now), logs: [{ event: "retry", reason: "/retry" }] });
     }
     case "/confirm-published": case "/confirm-not-published": {
       if (day?.phase !== "PUBLISH_UNKNOWN") return say("Nothing is waiting for that confirmation.");
       const live = cmd === "/confirm-published";
-      return say(live ? "Recorded: the post is live." : "Recorded: the post is NOT live.", { day: transition({ ...day, finalized: false, summary_sent: null }, live ? "PUBLISHED" : "PUBLISH_FAILED", ctx.now, { reason: "confirmed by the founder" }), logs: [{ event: live ? "confirm_published" : "confirm_not_published", cut_sha: day.cut?.cut_sha, draft_episode_sha: day.draft?.episode_sha, reason: "founder confirmed after checking the Page" }] });
+      return say(live ? "Recorded: the post is live." : "Recorded: the post is NOT live.", { day: transition({ ...day, ...reopen(day) }, live ? "PUBLISHED" : "PUBLISH_FAILED", ctx.now, { reason: "confirmed by the founder" }), logs: [{ event: live ? "confirm_published" : "confirm_not_published", cut_sha: day.cut?.cut_sha, draft_episode_sha: day.draft?.episode_sha, reason: "founder confirmed after checking the Page" }] });
     }
     case "/takedown": {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(args[0] ?? "")) return say("Usage: /takedown YYYY-MM-DD reason");

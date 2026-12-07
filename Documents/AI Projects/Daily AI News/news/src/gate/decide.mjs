@@ -26,6 +26,8 @@ export function decide(day, now, cfg, facts = {}) {
     const due = s.reminders.filter((r) => r.at > (day.tg?.request_sent_at ?? 0) && now >= r.at && now < s.expiresAt && !day.reminders_sent.includes(r.key));
     return due.length ? { do: "remind", key: due.at(-1).key, keys: due.map((r) => r.key) } : null;
   };
+  // an approval older than render.max_age_h is not trusted to render and post by itself: the founder is asked again
+  const stale = () => day.cut?.approved_at != null && now - day.cut.approved_at > cfg.render.max_age_h * 3600e3;
   const p = day.pipeline, r = day.render, pub = day.publish, grace = cfg.schedule.publish_grace_min * MIN;
 
   switch (day.phase) {
@@ -55,6 +57,7 @@ export function decide(day, now, cfg, facts = {}) {
       return remind() ?? NOOP;
     }
     case "CUT_APPROVED": // one render at a time on the machine: a day still rendering from before midnight goes first
+      if (stale()) return { do: "reconfirm_cut" };
       return facts.otherRendering ? NOOP : { do: "start_render" };
     case "RENDERING":
       if (facts.renderAlive) return now > r.started_at + (cfg.render.p95_min + cfg.render.safety_min) * MIN ? { do: "kill_render" } : NOOP;
@@ -62,11 +65,15 @@ export function decide(day, now, cfg, facts = {}) {
       if (r.mp4_sha) return { do: "mark_rendered" };
       if (r.exit === 0 && facts.mp4Exists) return { do: "finish_render" };
       // dead child, no clean exit on record (restart, crash): trust nothing it wrote, run it once more
+      if (stale()) return { do: "reconfirm_cut" };
       return !r.restarts ? { do: "restart_render" } : { do: "fail", to: "RENDER_FAILED", reason: "render died twice" };
     case "RENDERED": {
       // a /retry time that has gone stale, or a scheduled time the poster could not be given for longer than the grace: give up, never post late
-      const stale = pub?.retry_when ? now >= pub.retry_when - 30e3 : pub?.when_ms != null && now > pub.when_ms + grace;
-      return stale ? { do: "fail", to: "PUBLISH_FAILED", reason: "too late to schedule the post" } : { do: "schedule_publish" };
+      const base = pub?.when_ms ?? day.phase_started_at; // before the upload is done there is no post time yet: the clock runs from the render
+      const late = pub?.retry_when ? now >= pub.retry_when - 30e3 : base != null && now > base + grace;
+      if (!late) return { do: "schedule_publish" };
+      // a post may exist when the create call was reached: never call that "failed"
+      return pub?.intent_at && !pub.post_id ? { do: "fail", to: "PUBLISH_UNKNOWN", reason: "too late to confirm the post; it may exist" } : { do: "fail", to: "PUBLISH_FAILED", reason: "too late to schedule the post" };
     }
     case "SCHEDULED": {
       if (!pub.recheck_at && now >= pub.when_ms - cfg.schedule.recheck_lead_min * MIN && now < pub.when_ms) return { do: "recheck_post" };

@@ -17,12 +17,12 @@ export const SPECS4 = [{ region: "global" }, { region: "global" }, { region: "ph
 
 // A whole gate world on temp dirs: fake Telegram + fake poster over real HTTP, a scripted runner, a mock clock.
 // make() returns a fresh gate over the same disk (= a PM2 restart).
-// uploadMin = render.upload_min: the gap between render done and the post. Default 100 so a render finishing at 05:20 posts at 07:00 (keeps the older fixed-time timings readable); tests of the real default pass 5.
-export async function world({ specs = SPECS4, start = "04:50", cfgOver = {}, date = D, uploadMin = 100 } = {}) {
+// leadMin = publish.lead_min: minutes between the finished upload and the post. Default 100 so a render finishing at 05:20 posts at 07:00 (keeps older fixed-time timings readable); real-timing tests pass 12.
+export async function world({ specs = SPECS4, start = "04:50", cfgOver = {}, date = D, leadMin = 100 } = {}) {
   const root = tmpDir(), outRoot = join(root, "out"), dataDir = join(root, "data");
   mkdirSync(dataDir, { recursive: true });
   const base = loadGateCfg();
-  const cfg = { ...base, ...(uploadMin ? { render: { ...base.render, upload_min: uploadMin } } : {}), ...cfgOver };
+  const cfg = { ...base, ...(leadMin ? { publish: { ...base.publish, lead_min: leadMin } } : {}), ...cfgOver };
   const clock = { now: at(start, date), set(hhmm, d = date) { this.now = at(hhmm, d); } };
   const fk = await fakeTelegram({ now: () => clock.now });
   const fp = await fakePoster({ now: () => clock.now });
@@ -41,7 +41,7 @@ export async function world({ specs = SPECS4, start = "04:50", cfgOver = {}, dat
       const tg = createTg({ token: fk.token, baseUrl: fk.url, sleep: async () => {} });
       const real = createPoster({ baseUrl: fp.url });
       const poster = { ...real, createPost: async (a) => { const r = await real.createPost(a); if (w.failPoster === "after_create") { w.failPoster = null; throw new Error("connection lost after create"); } return r; } };
-      return createGate({ cfg, root, outRoot, dataDir, approverId: ME, tg, poster, runner, preflight: (a) => w.preflight(a), clock: () => clock.now, templates: loadConfig().templates, log: (e) => w.logs.push(e), ...(w.withSummary ? { summary: (d) => `SUMMARY ${d.date}: ${d.phase}` } : {}) });
+      return createGate({ cfg, root, outRoot, dataDir, approverId: ME, tg, poster, runner, preflight: (a) => w.preflight(a), clock: () => clock.now, templates: loadConfig().templates, log: (e) => w.logs.push(e), ...(w.withSummary ? { summary: (d, o) => `${o?.update ? "UPDATE" : "SUMMARY"} ${d.date}: ${d.phase}` } : {}) });
     },
     day: (d = date) => loadDay(dayPath(root, cfg.channel, d)),
     ledger: () => readLedger(join(dataDir, "ledger.jsonl")),

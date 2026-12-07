@@ -54,7 +54,7 @@ D:\Server\news-gate\
 - **Callback data:** `v1:<act>:<sid6>:<vh6>:<n4>`. The gate checks the sender, that the `message_id` matches the recorded `card_msg_ids`, that `vh6` matches the current `story_sha`, that the nonce matches, and that the story and day state allow the action. Every callback gets an `answerCallbackQuery`.
 - **Spec correction on signing:** do not build HMAC signing. Telegram already authenticates the sender, so a forger would have to be the approver or hold the bot token. The sender allowlist, state checks, `vh` and nonce are the real replay protection. The cut-approve nonce is single use.
 - **Red typed confirm:**
-  - Accept only a private-chat text message, sent after the wait began, within 10 min and before the cutoff, that exactly equals `APPROVE RED <sid6>`.
+  - Accept only a private-chat text message, sent after the wait began, within 10 min and before the end of the gate day (23:59:59 PHT), that exactly equals `APPROVE RED <sid6>`.
   - Only one red wait can be active at a time.
   - Use 6 characters of the story id, not 4. A wrong-story approval is the one error you can't undo, and the extra characters cost nothing.
   - Log the typed text.
@@ -77,7 +77,7 @@ D:\Server\news-gate\
 | `/hold` | `DELETE`, then `GET` to confirm it is gone, then `HELD`. |
 | Ledger mark | A pure state set, so safe to repeat. |
 
-I added one check that SPEC lacks. At 06:55 the gate re-fetches the poster post and checks it is still `scheduled`, the `when` is right, and the media matches the recorded mp4. On any mismatch it deletes the post and alerts.
+I added one check that SPEC lacks. `recheck_lead_min` (5) before the scheduled post time the gate re-fetches the poster post and checks it is still `scheduled`, the `when` is right, and the media matches the recorded mp4. On any mismatch it deletes the post and alerts.
 
 ## Render and publish
 
@@ -85,8 +85,8 @@ I added one check that SPEC lacks. At 06:55 the gate re-fetches the poster post 
 2. Message C is built from the `cut/` files, so the approved text is exactly what gets rendered.
 3. Render runs `node video/build.mjs cut/episode.json out/<date>/cut --render` with `KOKORO_CACHE` set. Re-hash `cut/episode.json` before spawning and again before upload.
 4. Upload and schedule per the spec. The caption is re-hashed against what message C showed.
-5. Poll the poster every 30 s from 07:00 to 07:30. Mark the ledger published only on `done`.
-6. **SUPERSEDED (Dec 2026): there is no approval cutoff and no fixed publish time; see SPEC-phase2.md, Daily timeline. Approval is open until 23:59:59, render starts at the cut approval, the post goes out render done + upload_min. The text below is the original design.** **Timing is derived, not hardcoded:** `cutoff = publishAt - renderP95 - 5 (upload) - 10 (safety)`. At startup the gate asserts the review window (request time to cutoff) is at least 30 min, and refuses to start otherwise. If the window is too short, move `publishAt` later. Do not shorten the review.
+5. Poll the poster every 30 s from the scheduled post time until `publish_grace_min` (30) later. Mark the ledger published only on `done`.
+6. **SUPERSEDED (Dec 2026): there is no approval cutoff and no fixed publish time; see SPEC-phase2.md, Daily timeline. Approval is open until 23:59:59, render starts at the cut approval (an approval older than `render.max_age_h` is asked for again), and the post time is set after the upload: upload done + `publish.lead_min` (12, at least 10). The text below is the original design.** **Timing is derived, not hardcoded:** `cutoff = publishAt - renderP95 - 5 (upload) - 10 (safety)`. At startup the gate asserts the review window (request time to cutoff) is at least 30 min, and refuses to start otherwise. If the window is too short, move `publishAt` later. Do not shorten the review.
 
 ## Editor pass (P1)
 
@@ -105,7 +105,7 @@ I added one check that SPEC lacks. At 06:55 the gate re-fetches the poster post 
 - A deliberately skipped day pings success with `skipped:<reason>`, so skipped and broken look different.
 - Alerts go to Telegram. If Telegram is down, a `/fail` ping on healthchecks.io emails you as the independent channel.
 - Logs are JSON lines. They never contain the token or text from non-approvers.
-- A 07:30 summary line gives the day's outcome and the API spend.
+- A summary line gives the day's outcome and the API spend, sent once when the day reaches a terminal state (a later /retry or /confirm-* outcome comes as an `UPDATE` line).
 
 ## Security boundaries
 
@@ -121,7 +121,7 @@ I added one check that SPEC lacks. At 06:55 the gate re-fetches the poster post 
 ## Deployment and secrets
 
 - **Code:** `git clone` once into `D:\Server\news-gate\app`. Updates are `git pull --ff-only` plus `npm ci`, then you run `pm2 restart news-gate` locally. Never run `pm2 start` over SSH. Deploy from a tag, such as `news-gate-vX`, so rollback is a checkout.
-- **Deploy window:** don't deploy between 04:50 and 07:30 PHT. This goes in the runbook.
+- **Deploy window:** don't deploy between 04:50 and the cards going out, nor while a render or publish runs (waiting for approval is safe to restart). This goes in the runbook.
 - **Secrets:** you type them into `D:\Server\news-gate\.env` on the G7, and `gate.mjs whoami` helps with the approver id. Commit only `.env.example`, which has names and no values. Nothing travels via git, Claude sessions or Telegram.
 - **Anthropic key:** use a dedicated key with a monthly cap in the Anthropic console. The in-code spend cap is the second layer.
 - **ACL:** run `icacls D:\Server\news-gate /inheritance:r /grant:r "<g7user>:(OI)(CI)F"`.
@@ -137,9 +137,9 @@ I added one check that SPEC lacks. At 06:55 the gate re-fetches the poster post 
    - Update `STATES`, `validRow`, `seenRows` and add `markStory`.
    - Expired or skipped days keep using `rejected`.
    - The change is additive and old rows stay valid.
-5. **The review window is thin.** Cards go out at 05:45 with a 06:15 cutoff, which is 30 minutes to review up to 4 legally sensitive stories from a phone at dawn. This is the real risk of lost days. Send cards as soon as `DRAFTED`, waiting for editor notes only until 05:40. Derive the cutoff from render p95.
-6. **Hardcoded 30 min render budget and 06:15 cutoff.** Derive them, as above.
-7. **FB token preflight.** The gate has no Facebook credentials, so it can only ask the poster. Confirm the poster can report token health. If it can't, add a small debug_token endpoint to the poster. Without it, a dead token surfaces at 07:00, after approval. Add the 06:55 re-check too.
+5. **The review window is thin.** Cards went out at 05:45 with a 06:15 cutoff in the first design (30 minutes to review up to 4 legally sensitive stories from a phone at dawn: the real risk of lost days). Resolved: cards go out as soon as `DRAFTED` (editor notes wait until 05:40 only) and the approval has no cutoff, only the 23:59:59 expiry.
+6. **Hardcoded 30 min render budget and 06:15 cutoff.** Resolved: the render timeout is `p95_min + safety_min` from the render start; there is no cutoff.
+7. **FB token preflight.** The gate has no Facebook credentials, so it can only ask the poster. Confirm the poster can report token health. If it can't, add a small debug_token endpoint to the poster. Without it, a dead token surfaces at the post time, after approval. Add the pre-publish re-check too.
 8. **`/takedown` bot flow.** P0 is `/takedown <date>` writing `takedown.json`, marking the ledger and logging the event. The checklist buttons move to P1. The runbook document protects you more than the bot does.
 9. **`--force` on gate days.** Remove it. The only path is `/skip`, then a manual `news run --force` outside gate hours.
 10. **`/hold` is the only safety net after approval,** so test it against the real poster before anything else touches Facebook.
@@ -164,8 +164,8 @@ Steps 1 to 8 need no G7, no network and no Facebook, so do them on the Acer.
 8. Callback and typed-confirm handlers. Test stale `vh`, wrong nonce, wrong message, other sender and an expired red wait.
 9. Wire the gate loop to a stub pipeline, a stub renderer and a fake poster server. Run a full day under a mocked clock, restarting at every state (acceptance 5, 7, 8, 11).
 10. Real pipeline and render children (tree kill, timeout, tmp then rename, sha check). Dry-run on the G7 with real Telegram and a fake poster.
-11. Poster client: upload, pre-check, schedule, poll, `/hold`, the 06:55 re-check. First real test is a throwaway post scheduled and then held, never published.
-12. Preflight, healthchecks, alerts and the 07:30 summary.
+11. Poster client: upload, pre-check, schedule, poll, `/hold`, the pre-publish re-check. First real test is a throwaway post scheduled and then held, never published.
+12. Preflight, healthchecks, alerts and the end-of-day summary.
 13. Minimal `/takedown`, `docs/takedown-runbook.md`, the retention doc, the ACL script, `.env.example`, the deploy runbook and the PM2 entry (you start it).
 14. G7 dry-run day through to `SCHEDULED` (acceptance 17a). Then one watched real publish (17b). dara signs off.
 15. P1, in this order:

@@ -24,7 +24,7 @@ async function toScheduled(w) {
 }
 const alerts = (w) => w.sent().filter((t) => t.startsWith("ALERT"));
 
-test("QA-4: an unconfirmed outcome at the hard stop is PUBLISH_UNKNOWN; /retry is refused; /confirm-published and /confirm-not-published resolve it and are logged", async () => {
+test("QA-4: an unconfirmed outcome after the grace period is PUBLISH_UNKNOWN; /retry is refused; /confirm-published and /confirm-not-published resolve it and are logged", async () => {
   for (const live of [true, false]) {
     const w = await world();
     try {
@@ -46,7 +46,7 @@ test("QA-4: an unconfirmed outcome at the hard stop is PUBLISH_UNKNOWN; /retry i
   }
 });
 
-test("QA-3: /retry is refused when its post would land within 2 minutes of the hard stop, and accepted before that", async () => {
+test("QA-3: /retry is refused when its post would land within 2 minutes of the end of the retry window, and accepted before that", async () => {
   const w = await world();
   try {
     await toScheduled(w);
@@ -59,7 +59,7 @@ test("QA-3: /retry is refused when its post would land within 2 minutes of the h
   } finally { await w.close(); }
 });
 
-test("QA-5: a poster outage after 07:00 alerts at once, then at most every 5 minutes", async () => {
+test("QA-5: a poster outage after the scheduled post time alerts at once, then at most every 5 minutes", async () => {
   const w = await world();
   try {
     await toScheduled(w); w.fp.down = true;
@@ -97,7 +97,7 @@ test("QA-7: /hold is refused from 2 minutes before the post; a DELETE answer aft
   } finally { await w.close(); }
 });
 
-test("QA-9: the 06:55 re-check keeps a post whose fields the poster does not return (alert), and deletes only on a positive mismatch", async () => {
+test("QA-9: the pre-publish re-check keeps a post whose fields the poster does not return (alert), and deletes only on a positive mismatch", async () => {
   let w = await world();
   try {
     await toScheduled(w);
@@ -114,7 +114,7 @@ test("QA-9: the 06:55 re-check keeps a post whose fields the poster does not ret
   } finally { await w.close(); }
 });
 
-test("QA-12/13: repeated step failures alert; a skipped 06:55 re-check alerts", async () => {
+test("QA-12/13: repeated step failures alert; a skipped pre-publish re-check alerts", async () => {
   let w = await world();
   try {
     await toAwaiting(w); await decideAll(w); await tickAt(w, "05:05"); await w.tapCut(w.make(), "ca"); await tickAt(w, "05:06");

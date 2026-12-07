@@ -257,7 +257,7 @@ test("acc 8: poster failure modes: unreachable never POSTs blind; lost response 
   } finally { await w2.close(); }
 });
 
-test("acc 8: a publish failure before 07:30 can be retried once with /retry", async () => {
+test("acc 8: a publish failure inside the retry window can be retried once with /retry", async () => {
   const w = await world();
   try {
     await until(w, "05:01"); w.finishPipeline(0); await tickAt(w, "05:03");

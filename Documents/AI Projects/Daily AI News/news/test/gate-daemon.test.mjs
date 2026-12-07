@@ -97,7 +97,7 @@ test("preflight failure: day SKIPPED_PREFLIGHT, Telegram says why, healthchecks 
 
 test("dry-run-day: full flow to the post time, the poster is never asked to upload or post, nothing is marked published", async () => {
   const hc = await fakeHc();
-  const r = await rig({ dry: true, hc, uploadMin: 5 });
+  const r = await rig({ dry: true, hc, leadMin: 12 });
   const { w } = r;
   try {
     const d = await r.start();
@@ -120,9 +120,9 @@ test("dry-run-day: full flow to the post time, the poster is never asked to uplo
     await until(() => phase(w) === "SCHEDULED");
     await until(() => w.sent().some((t) => t.startsWith("DRY RUN, nothing is really scheduled")));
     const would = r.out.lines.map((l) => JSON.parse(l)).find((e) => e.evt === "dry_run_would_post");
-    assert.ok(would && would.platforms[0] === "facebook" && would.when === "2026-12-07T05:08:00+08:00" && would.caption.includes("Corrections: ryan@arqagents.com"));
-    await until(() => w.day().publish.recheck_at);
-    w.clock.set("05:08:40"); await until(() => phase(w) === "HELD");
+    assert.ok(would && would.platforms[0] === "facebook" && would.when === "2026-12-07T05:15:00+08:00" && would.caption.includes("Corrections: ryan@arqagents.com"));
+    w.clock.set("05:11"); await until(() => w.day().publish.recheck_at);
+    w.clock.set("05:15:40"); await until(() => phase(w) === "HELD");
     assert.match(w.day().reason, /^dry-run-day/);
     await until(() => w.day().finalized);
     assert.ok(w.sent().some((t) => t.startsWith(`DRY RUN COMPLETE for ${D}`)));

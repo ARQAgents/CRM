@@ -82,7 +82,7 @@ export async function startDaemon({
     const gate = createGate({
       cfg, root, outRoot, dataDir, approverId: env.TELEGRAM_APPROVER_ID, tg, poster, runner, preflight, clock, templates, log, dryRun: dryRunDay, onPhase,
       alertFallback: (text) => hc.ping("ALIVE", { ok: false, msg: `telegram alert undelivered: ${text}` }),
-      summary: (day) => buildSummary(day, { spendPath: join(dataDir, "llm-spend.json"), llm, dryRun: dryRunDay }),
+      summary: (day, opts) => buildSummary(day, { spendPath: join(dataDir, "llm-spend.json"), llm, dryRun: dryRunDay }, opts),
     });
 
     // Telegram long-poll. An update that arrives while we are stopping is not handled and its offset is not saved: it replays on the next start.

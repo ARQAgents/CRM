@@ -2,12 +2,12 @@ import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync, rmSync 
 import { join } from "node:path";
 import { decide } from "./decide.mjs";
 import { newDay, transition, setStory, saveDay, loadDay, dayPath, isTerminal } from "./state.mjs";
-import { buildSchedule, manilaDate, addDays, isoManila, pht } from "./time.mjs";
+import { buildSchedule, manilaDate, manilaParts, addDays, isoManila, pht } from "./time.mjs";
 import { appendApproval, approvalsPath, verifyLog, readApprovals } from "./approvals.mjs";
 import { authorize } from "./tg.mjs";
 import { loadDraft, initialStories, DraftChanged } from "./draft.mjs";
 import { cardA, evidenceB, keyboardB, cutMessage, keyboardC, droppedDigest, storyHash } from "./cards.mjs";
-import { handleCallback, handleText, newNonce } from "./handlers.mjs";
+import { handleCallback, handleText, newNonce, retryDeadline } from "./handlers.mjs";
 import { buildCut, writeCut, hashCutDir, sha256 } from "./subset.mjs";
 import { readNotes, stageInputs, editorDir } from "./editor.mjs";
 import { captionSha } from "./poster.mjs";
@@ -19,6 +19,7 @@ const EMPTY_KB = { inline_keyboard: [] };
 const MIN = 60e3;
 const HOLD_LEAD = 2 * MIN; // /hold and /takedown stop being safe this close to the post time
 const OUTAGE_ALERT_EVERY = 5 * MIN;
+const pickRenderPid = (d) => d?.render?.pid ?? null;
 
 // The gate: one tick loop and one update handler, serialized through a single queue (single writer).
 // Every side effect follows intent -> effect -> result: the intent is saved first and checked externally after a restart.
@@ -39,6 +40,7 @@ export function createGate(deps) {
   // system = a line the gate wrote by itself (no approver attached)
   const audit = (date, rec, system = false) => appendApproval(P.approvals(date), { ...rec, now: clock(), approver: system ? null : { id: Number(approverId), name: lastName }, gateVersion: GATE_VERSION });
   const say = (text, opts) => tg.send(chatId, text, opts);
+  const clockText = (ms) => (manilaParts(ms).date === manilaDate(clock()) ? manilaParts(ms).hhmm : pht(ms)); // HH:MM today, full date when it is another day
   const quiet = async (fn, what) => { try { return await fn(); } catch (e) { log({ evt: "error", what, msg: redactErr(e.message) }); return null; } };
   const alert = async (text) => { const r = await quiet(() => say(`ALERT: ${text}`), "alert"); if (r === null && alertFallback) await quiet(async () => alertFallback(text), "alert fallback"); return r; };
   const notify = (day, prev) => { if (onPhase) Promise.resolve().then(() => onPhase(day, prev)).catch((e) => log({ evt: "error", what: "onPhase", msg: redactErr(e?.message) })); };
@@ -105,7 +107,7 @@ export function createGate(deps) {
     if (day.phase === "RENDERING") { track("render"); f.mp4Exists = existsSync(P.mp4(day.date)); }
     if (day.phase === "CUT_APPROVED") { // one render at a time: a neighbouring day (approved late, rendering across midnight) keeps the machine until it is done
       const t = manilaDate(clock());
-      f.otherRendering = [addDays(t, -1), t].some((d) => d !== day.date && loadDay(P.day(d))?.phase === "RENDERING");
+      f.otherRendering = [addDays(t, -1), t].some((d) => { const o = d !== day.date ? loadDay(P.day(d)) : null; return o?.phase === "RENDERING" && (pickRenderPid(o) == null || runner.status(pickRenderPid(o)).alive); });
     }
     return { day, f };
   }
@@ -156,7 +158,7 @@ export function createGate(deps) {
     switch (a.do) {
       case "create_day": save(newDay({ date, channel: cfg.channel, lang: cfg.lang })); return true;
       case "create_skip": to(newDay({ date, channel: cfg.channel, lang: cfg.lang }), a.to, { reason: a.reason }); return true;
-      case "fail": to(day, a.to, { reason: a.reason }); if (a.to === "PUBLISH_FAILED") audit(date, { event: "publish_failed", reason: a.reason, cut_sha: day.cut?.cut_sha }, true); return true;
+      case "fail": to(day, a.to, { reason: a.reason }); if (a.to === "PUBLISH_FAILED") audit(date, { event: "publish_failed", reason: a.reason, cut_sha: day.cut?.cut_sha }, true); if (a.to === "PUBLISH_UNKNOWN") audit(date, { event: "publish_failed", reason: `unconfirmed: ${a.reason}`, cut_sha: day.cut?.cut_sha }, true); return true;
       case "preflight": {
         const r = await preflight({ date });
         const d = { ...day, preflight: { ok: r.ok, at: now, detail: r.detail ?? null } };
@@ -196,6 +198,12 @@ export function createGate(deps) {
         return true;
       }
       case "expire": return expire(day, a.reason, to);
+      case "reconfirm_cut": { // the approval is older than render.max_age_h (outage): nothing renders or posts until the founder taps again
+        const was = day.cut.approved_at;
+        audit(date, { event: "cut_proposed", cut_sha: day.cut.cut_sha, draft_episode_sha: day.draft.episode_sha, reason: `approval from ${pht(was)} is older than ${cfg.render.max_age_h} h at ${pht(now)}: asking again` }, true);
+        to(day, "CUT_PROPOSED", { cut: { ...day.cut, msg_id: null, nonce: newNonce(), void: false, approved_at: null, reconfirm: { approved_at: was, at: now } } });
+        return true;
+      }
       case "propose_cut": return proposeCut(day, to);
       case "send_cut": return sendCut(day);
       case "start_render": return startRender(day, to, false);
@@ -303,7 +311,8 @@ export function createGate(deps) {
       view = { cutSha: h.cutSha, caption: readFileSync(join(P.cut(day.date), "caption.txt"), "utf8"), sources: readFileSync(join(P.cut(day.date), "sources.txt"), "utf8"), words: day.cut.words, lang: day.lang };
     }
     const sched = buildSchedule(day.date, cfg);
-    const r = await say(cutMessage({ date: day.date, approved, rejected, cut: view, minApproved: cfg.min_approved, expiresAt: sched.expiresAt }), { markup: keyboardC(view, day.cut.nonce, approved.length, cfg.min_approved) });
+    const again = day.cut.reconfirm ? `Approved at ${clockText(day.cut.reconfirm.approved_at)}, now ${clockText(clock())}: still post? Tap again to render and post; nothing happens without it.\n\n` : "";
+    const r = await say(again + cutMessage({ date: day.date, approved, rejected, cut: view, minApproved: cfg.min_approved, expiresAt: sched.expiresAt }), { markup: keyboardC(view, day.cut.nonce, approved.length, cfg.min_approved) });
     save({ ...day, cut: { ...day.cut, msg_id: r.last } });
     return true;
   }
@@ -332,23 +341,33 @@ export function createGate(deps) {
     const cs = captionSha(caption);
     if (cs !== day.cut.caption_sha) return refuse("caption differs from the approved caption", "caption mismatch");
     try { assertCutMatchesApprovals(day, draftOf(day)); } catch (e) { return refuse(e.message, "approval mismatch"); }
-    // Post time = now (render is done) + the upload allowance: a ready video is never held back. A time saved by an earlier attempt is
-    // kept while still in the future; if it already passed, a post made for it (restart after the intent was saved) is adopted, never duplicated.
-    const now0 = clock(), saved = day.publish?.when_ms ?? null;
-    let whenMs = day.publish?.retry_when ?? (saved != null && saved > now0 + 60e3 ? saved : now0 + cfg.render.upload_min * MIN);
-    let orphan = null;
-    if (!day.publish?.retry_when && saved != null && saved !== whenMs && !day.publish?.post_id) orphan = await poster.findLive({ whenMs: saved, captionSha: cs });
-    if (orphan) whenMs = saved;
-    let d = save({ ...day, publish: { ...day.publish, intent_at: day.publish?.intent_at ?? clock(), when_ms: whenMs, caption_sha: cs, upload_file: day.publish?.upload_file ?? null, post_id: null, recheck_at: null, last_poll_at: null, last_error: null } });
+    // The post time is set AFTER the upload: upload done + publish.lead_min (>= 10), so /hold always has the lead however slow the upload was.
+    // A time saved by an earlier attempt is reused while it still leaves 10 minutes; if it has passed, a post made for it (the create call
+    // went out and the answer was lost) is adopted, never duplicated.
+    const pub0 = day.publish ?? {}, saved = pub0.when_ms ?? null;
+    let d = save({ ...day, publish: { ...pub0, caption_sha: cs, upload_file: pub0.upload_file ?? null, post_id: null, recheck_at: null, last_poll_at: null, last_error: null } });
+    let whenMs, orphan = null;
     try {
-      if (!d.publish.upload_file) { const file = await poster.upload(P.mp4(date), `arq-daily-ai-news-${date}.mp4`); d = save({ ...d, publish: { ...d.publish, upload_file: file } }); }
+      if (!d.publish.upload_file) {
+        if (!d.publish.notified_at) {
+          const est = clock() + (cfg.render.upload_min + cfg.publish.lead_min) * MIN;
+          await quiet(() => say(`${dryRun ? "DRY RUN. " : ""}Render done. Uploading; it will post at about ${clockText(est)}. /hold to stop.`), "uploading notice");
+          d = save({ ...d, publish: { ...d.publish, notified_at: clock() } });
+        }
+        const file = await poster.upload(P.mp4(date), `arq-daily-ai-news-${date}.mp4`);
+        d = save({ ...d, publish: { ...d.publish, upload_file: file } });
+      }
+      const doneAt = clock();
+      whenMs = pub0.retry_when ?? (saved != null && saved >= doneAt + 10 * MIN ? saved : doneAt + cfg.publish.lead_min * MIN);
+      if (!pub0.retry_when && saved != null && saved !== whenMs) { orphan = await poster.findLive({ whenMs: saved, captionSha: cs }); if (orphan) whenMs = saved; }
+      d = save({ ...d, publish: { ...d.publish, intent_at: d.publish.intent_at ?? clock(), when_ms: whenMs } }); // from here a post may exist
       const live = orphan ?? await poster.findLive({ whenMs, captionSha: cs }); // unreachable here throws: we never POST blind
       const post = live ?? await poster.createPost({ caption, file: d.publish.upload_file, page: cfg.poster.page_id, when: isoManila(whenMs) });
       d = { ...d, publish: { ...d.publish, post_id: post.id, adopted: !!live } };
     } catch (e) { save({ ...d, publish: { ...d.publish, last_error: redactErr(e.message) } }); log({ evt: "schedule_failed", msg: redactErr(e.message) }); throw e; } // the caller counts repeats and alerts
     audit(date, { event: dryRun ? "state" : "scheduled", cut_sha: day.cut.cut_sha, draft_episode_sha: day.draft.episode_sha, reason: `${dryRun ? "dry-run-day: would schedule " : ""}post ${d.publish.post_id} for ${isoManila(whenMs)}` }, true);
     to(d, "SCHEDULED");
-    await quiet(() => say(`${dryRun ? "DRY RUN, nothing is really scheduled. Would be scheduled" : "Scheduled"} for ${pht(whenMs)}. /hold cancels it until ${pht(whenMs - HOLD_LEAD)}. Post id ${d.publish.post_id}.`), "scheduled notice");
+    await quiet(() => say(`${dryRun ? "DRY RUN, nothing is really scheduled. Would be scheduled" : "Scheduled"} for ${clockText(whenMs)}. /hold until ${clockText(whenMs - HOLD_LEAD)}. Post id ${d.publish.post_id}.`), "scheduled notice");
     return true;
   }
 
@@ -457,29 +476,44 @@ export function createGate(deps) {
     if (!summary) return;
     const day = loadDay(P.day(date));
     if (!day || day.corrupt || day.summary_sent || !isTerminal(day) || !day.finalized) return;
-    const line = oneLine(summary(day), 600);
+    const line = oneLine(summary(day, { update: !!day.reopened }), 600);
     log({ evt: "summary", date, line });
     await quiet(() => say(line), "summary");
     save({ ...day, summary_sent: clock() });
   }
 
   // ---------- Telegram updates ----------
-  // Which day an update is about. A day approved late can still be rendering or scheduled after midnight, next to the new day.
-  // A tap is matched to the day that owns the message; a red-confirmation text to the day waiting for it; commands go to yesterday
-  // while it is still in flight (that is the post about to go out), otherwise to today (or yesterday if today has not started).
+  // Which day an update is about. A day approved late can still be rendering, scheduled or waiting on the founder after midnight, next to the new day.
+  // A tap goes to the day that owns the message; a red-confirmation text to the day waiting for it; /confirm-published, /confirm-not-published and
+  // /retry to whichever of yesterday/today is in the state they act on (both qualify: the founder must add the date, /retry 2026-12-07); other
+  // commands to yesterday while it is still in flight or inside its retry window, otherwise to today (or yesterday if today has not started).
   const IN_FLIGHT = ["CUT_APPROVED", "RENDERING", "RENDERED", "SCHEDULED"];
-  function pickDay(ev, today) {
+  const ACTS_ON = { "/confirm-published": "PUBLISH_UNKNOWN", "/confirm-not-published": "PUBLISH_UNKNOWN", "/retry": "PUBLISH_FAILED" };
+  const isDate = (x) => typeof x === "string" && x.length === 10 && !Number.isNaN(Date.parse(`${x}T00:00:00Z`));
+  function route(ev, today) {
     const t = loadDay(P.day(today)), y = loadDay(P.day(addDays(today, -1)));
-    const live = (d) => d && !d.corrupt ? d : null;
+    const live = (d) => (d && !d.corrupt ? d : null);
+    const rest = () => t ?? (live(y) && !isTerminal(y) ? y : null);
     if (ev.kind === "callback") {
       const owns = (d) => d && !d.corrupt && (d.cut?.msg_id === ev.messageId || d.stories?.some((s) => s.card_msg_ids?.b === ev.messageId));
-      if (owns(t)) return t;
-      if (owns(y)) return y;
-    } else if (!ev.text.trim().startsWith("/")) {
+      return { day: owns(t) ? t : owns(y) ? y : rest() };
+    }
+    const text = ev.text.trim();
+    if (!text.startsWith("/")) {
       const waits = (d) => d && !d.corrupt && d.stories?.some((s) => s.status === "RED_CONFIRM_WAIT");
-      if (waits(y) && !waits(t)) return y;
-    } else if (live(y) && IN_FLIGHT.includes(y.phase) && !/^\/(pending|skip)\b/i.test(ev.text.trim())) return y;
-    return t ?? (live(y) && !isTerminal(y) ? y : null);
+      return { day: waits(y) && !waits(t) ? y : rest() };
+    }
+    const [raw, arg] = text.split(" ").filter(Boolean);
+    const cmd = raw.split("@")[0].toLowerCase();
+    const want = ACTS_ON[cmd];
+    if (want) {
+      if (isDate(arg)) return { day: loadDay(P.day(arg)) }; // the founder named the day
+      const cand = [y, t].filter((d) => live(d) && d.phase === want && (cmd !== "/retry" || ev.now < retryDeadline(d, cfg)));
+      if (cand.length > 1) return { ambiguous: `Both ${cand[0].date} and ${cand[1].date} are waiting (${want}). Send ${cmd} YYYY-MM-DD with the date you mean.` };
+      if (cand.length === 1) return { day: cand[0] };
+    }
+    const open = live(y) && (IN_FLIGHT.includes(y.phase) || (["PUBLISH_UNKNOWN", "PUBLISH_FAILED"].includes(y.phase) && ev.now < retryDeadline(y, cfg)));
+    return { day: open && !["/pending", "/skip"].includes(cmd) ? y : rest() };
   }
 
   const onUpdate = (update) => queue(async () => {
@@ -490,7 +524,9 @@ export function createGate(deps) {
     lastName = ev.from.first_name ?? lastName;
     const now = clock();
     const today = manilaDate(now);
-    let day = pickDay(ev, today);
+    const routed = route({ ...ev, now }, today);
+    if (routed.ambiguous) { await quiet(() => say(routed.ambiguous), "ambiguous day"); return; }
+    let day = routed.day;
     if (day?.corrupt) { await quiet(() => say("The state file for today is corrupt. The gate does nothing until it is fixed."), "corrupt notice"); return; }
     const date = day?.date ?? today;
     const ctx = { now, sched: buildSchedule(date, cfg), cfg };
@@ -517,6 +553,7 @@ export function createGate(deps) {
       case "refresh_cut": await refreshCut(day); return day;
       case "resend_pending": return resendPending(day);
       case "hold": return hold(day);
+      case "kill_render": if (day.render?.pid != null) runner.kill(day.render.pid); return day;
       case "takedown": await takedown(e.date, e.reason); return day;
     }
     return day;

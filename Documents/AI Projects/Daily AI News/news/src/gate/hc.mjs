@@ -35,7 +35,7 @@ export function pingsFor(day, { dryRun = false } = {}) {
     case "AWAITING_APPROVAL": return [{ name: "REQUEST", ok: true, msg: `cards sent ${day.date}` }];
     case "PUBLISHED": return [{ name: "PUBLISH", ok: true, msg: `published ${day.date}` }];
     case "HELD":
-      if (dryRun && String(day.reason).startsWith("dry-run")) return [{ name: "PUBLISH", ok: true, msg: `dry-run: would have published ${day.date}` }];
+      if (dryRun && String(day.reason).startsWith("dry-run")) return [{ name: "PUBLISH", ok: true, msg: `dry-run: nothing posted (${day.date})` }];
   }
   if (ON_PURPOSE[day.phase]) return rest().map((name) => ({ name, ok: true, msg: `skip:${ON_PURPOSE[day.phase]}` }));
   if (BROKEN.includes(day.phase)) return rest().map((name) => ({ name, ok: false, msg: `${day.phase}: ${why}` }));

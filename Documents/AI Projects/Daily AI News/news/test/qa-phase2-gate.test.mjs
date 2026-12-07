@@ -68,7 +68,7 @@ test("QA-B: /takedown on a SCHEDULED day must cancel the scheduled poster post",
 });
 
 // QA-C: /retry at 07:29 schedules the new post 2 minutes out (07:31), after the 07:30 hard stop.
-test("QA-C: /retry near the hard stop must not schedule a post after 07:30", async () => {
+test("QA-C: /retry near the end of the retry window must not schedule a post past it", async () => {
   const w = await world();
   try {
     await driveToScheduled(w);
@@ -83,7 +83,7 @@ test("QA-C: /retry near the hard stop must not schedule a post after 07:30", asy
 });
 
 // QA-D: spec "poster failure -> alert at 07:02". pollPost swallows poster errors until the 07:30 hard stop.
-test("QA-D: poster unreachable after the 07:00 publish time alerts by 07:02", async () => {
+test("QA-D: poster unreachable after the scheduled post time alerts within 2 minutes", async () => {
   const w = await world();
   try {
     await driveToScheduled(w);

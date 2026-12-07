@@ -2,7 +2,7 @@ import { readSpend, totalUsd } from "../spend.mjs";
 import { oneLine } from "./text.mjs";
 
 // The end-of-day line: what the day ended as, how many stories, what the API cost. Spend is read from the ledger the pipeline writes.
-export function buildSummary(day, { spendPath, llm, dryRun = false }) {
+export function buildSummary(day, { spendPath, llm, dryRun = false }, { update = false } = {}) {
   let spend;
   try {
     const { entries } = readSpend(spendPath);
@@ -13,5 +13,5 @@ export function buildSummary(day, { spendPath, llm, dryRun = false }) {
   const st = day.stories ?? [];
   const n = (s) => st.filter((x) => x.status === s).length;
   const stories = st.length ? `stories ${st.length}: ${n("APPROVED")} approved, ${n("REJECTED")} rejected, ${n("REJECTED_TIMEOUT")} timed out` : "no stories";
-  return `SUMMARY ${day.date}${dryRun ? " (dry-run-day)" : ""}: ${day.phase}${day.reason ? ` (${oneLine(day.reason, 100)})` : ""}. ${stories}. ${spend}.`;
+  return `${update ? "UPDATE" : "SUMMARY"} ${day.date}${dryRun ? " (dry-run-day)" : ""}: ${day.phase}${day.reason ? ` (${oneLine(day.reason, 100)})` : ""}. ${stories}. ${spend}.`;
 }

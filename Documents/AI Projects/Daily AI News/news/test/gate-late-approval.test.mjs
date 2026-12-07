@@ -1,4 +1,4 @@
-// No approval cutoff, no fixed publish slot: render starts at the approval, the post goes out upload_min after the render, the only expiry is 23:59:59.
+// No approval cutoff, no fixed publish slot: render starts at the approval, the post goes out publish.lead_min after the upload, the only expiry is 23:59:59.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
@@ -22,8 +22,8 @@ async function approve(w, hhmm) {
   assert.equal(w.day().phase, "CUT_APPROVED");
 }
 
-test("approve at 05:10 -> render starts at once -> post is scheduled render-done + upload (05:45), not held to a fixed slot", async () => {
-  const w = await world({ uploadMin: 5 });
+test("approve at 05:10 -> render starts at once -> post is scheduled render-done + lead (05:52), not held to a fixed slot", async () => {
+  const w = await world({ leadMin: 12 });
   try {
     await toAwaiting(w); await approve(w, "05:10");
     await tickAt(w, "05:10:30");
@@ -31,15 +31,15 @@ test("approve at 05:10 -> render starts at once -> post is scheduled render-done
     assert.equal(w.day().render.started_at, at("05:10:30"));
     w.finishRender(0); await tickAt(w, "05:40");
     assert.equal(w.day().phase, "SCHEDULED");
-    assert.equal(w.fp.posts[0].when, isoManila(at("05:45"))); assert.equal(w.day().publish.when_ms, at("05:45"));
+    assert.equal(w.fp.posts[0].when, isoManila(at("05:52"))); assert.equal(w.day().publish.when_ms, at("05:52"));
     w.fp.posts[0].status = "done"; w.fp.posts[0].results = { facebook: { id: "1_2" } };
-    await tickAt(w, "05:45:30");
+    await tickAt(w, "05:52:30");
     assert.equal(w.day().phase, "PUBLISHED");
   } finally { await w.close(); }
 });
 
-test("approve at 09:30 -> reminders only while pending -> render at once -> post at render-done + upload; summary right at the published state", async () => {
-  const w = await world({ uploadMin: 5 }); w.withSummary = true;
+test("approve at 09:30 -> reminders only while pending -> render at once -> post at upload done + lead; summary right at the published state", async () => {
+  const w = await world({ leadMin: 12 }); w.withSummary = true;
   try {
     await toAwaiting(w);
     await tickAt(w, "06:30"); assert.equal(reminders(w).length, 1);
@@ -49,10 +49,10 @@ test("approve at 09:30 -> reminders only while pending -> render at once -> post
     await tickAt(w, "09:30:30"); assert.equal(w.day().phase, "RENDERING");
     assert.equal(w.day().render.started_at, at("09:30:30"), "no wait for any clock time");
     w.finishRender(0); await tickAt(w, "10:10");
-    assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.fp.posts[0].when, isoManila(at("10:15")));
+    assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.fp.posts[0].when, isoManila(at("10:22")));
     assert.equal(w.sent().filter((t) => t.startsWith("SUMMARY")).length, 0, "no summary before the day is over");
     w.fp.posts[0].status = "done"; w.fp.posts[0].results = { facebook: { id: "1_2" } };
-    await tickAt(w, "10:16");
+    await tickAt(w, "10:23");
     assert.equal(w.day().phase, "PUBLISHED"); assert.equal(w.day().finalized, true);
     assert.deepEqual(w.sent().filter((t) => t.startsWith("SUMMARY")), [`SUMMARY ${D}: PUBLISHED`]); // not at a fixed 07:30
     for (const t of ["12:00", "17:00", "21:00", "23:00", "23:59:58"]) await tickAt(w, t);
@@ -62,7 +62,7 @@ test("approve at 09:30 -> reminders only while pending -> render at once -> post
 });
 
 test("approve at 23:58 -> render and publish run past midnight; the next day's run neither collides nor corrupts it", async () => {
-  const w = await world({ uploadMin: 5 }); w.withSummary = true;
+  const w = await world({ leadMin: 12 }); w.withSummary = true;
   try {
     await toAwaiting(w);
     await approve(w, "23:58");
@@ -70,9 +70,9 @@ test("approve at 23:58 -> render and publish run past midnight; the next day's r
     await tickAt(w, "23:59:59"); assert.equal(w.day().phase, "RENDERING", "expiry is about approval only: a render in progress is not touched");
     w.finishRender(0); await tickAt(w, "00:30", D2);
     assert.equal(w.day().phase, "SCHEDULED");
-    assert.equal(w.fp.posts[0].when, "2026-12-08T00:35:00+08:00"); // after midnight, no slot, no cutoff
+    assert.equal(w.fp.posts[0].when, "2026-12-08T00:42:00+08:00"); // after midnight, no slot, no cutoff
     w.fp.posts[0].status = "done"; w.fp.posts[0].results = { facebook: { id: "9_9" } };
-    await tickAt(w, "00:36", D2);
+    await tickAt(w, "00:43", D2);
     assert.equal(w.day().phase, "PUBLISHED"); assert.equal(w.day().finalized, true);
     assert.deepEqual(w.sent().filter((t) => t.startsWith("SUMMARY")), [`SUMMARY ${D}: PUBLISHED`]);
     const snap = JSON.stringify(w.day()), logD = readFileSync(approvalsPath(w.root, w.cfg.channel, D), "utf8");
@@ -94,7 +94,7 @@ test("approve at 23:58 -> render and publish run past midnight; the next day's r
 });
 
 test("the next day's render waits while the previous day is still rendering (one render at a time on the machine)", async () => {
-  const w = await world({ uploadMin: 5 });
+  const w = await world({ leadMin: 12 });
   try {
     const cfg = w.cfg;
     const { pid } = w.runner.start("render", { date: D }); // a render child from before midnight, still alive
@@ -107,24 +107,24 @@ test("the next day's render waits while the previous day is still rendering (one
 });
 
 test("a post made before a crash is adopted when the saved post time has already passed (no duplicate post)", async () => {
-  const w = await world({ uploadMin: 5 });
+  const w = await world({ leadMin: 12 });
   try {
     await toAwaiting(w); await approve(w, "05:10"); await tickAt(w, "05:10:30");
     w.finishRender(0); w.failPoster = "after_create";
     await tickAt(w, "05:40"); // POST succeeded, the response was lost
     assert.equal(w.fp.postCount, 1); assert.equal(w.day().phase, "RENDERED");
-    await tickAt(w, "05:47"); // the saved 05:45 has passed
+    await tickAt(w, "05:53"); // the saved 05:52 has passed
     assert.equal(w.fp.postCount, 1, "adopted, not duplicated");
-    assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.day().publish.when_ms, at("05:45")); assert.equal(w.day().publish.adopted, true);
+    assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.day().publish.when_ms, at("05:52")); assert.equal(w.day().publish.adopted, true);
   } finally { await w.close(); }
 });
 
 test("unconfirmed post: PUBLISH_UNKNOWN only publish_grace_min after its own scheduled time", async () => {
-  const w = await world({ uploadMin: 5 });
+  const w = await world({ leadMin: 12 });
   try {
     await toAwaiting(w); await approve(w, "09:30"); await tickAt(w, "09:30:30");
-    w.finishRender(0); await tickAt(w, "10:10"); // scheduled 10:15
-    await tickAt(w, "10:44"); assert.equal(w.day().phase, "SCHEDULED");
-    await tickAt(w, "10:46"); assert.equal(w.day().phase, "PUBLISH_UNKNOWN"); assert.match(w.day().reason, /grace period/);
+    w.finishRender(0); await tickAt(w, "10:10"); // scheduled 10:22
+    await tickAt(w, "10:51"); assert.equal(w.day().phase, "SCHEDULED");
+    await tickAt(w, "10:53"); assert.equal(w.day().phase, "PUBLISH_UNKNOWN"); assert.match(w.day().reason, /grace period/);
   } finally { await w.close(); }
 });
