@@ -32,6 +32,6 @@ node bin/gate.mjs purge --root D:/Server/news-gate             # dry run (the de
 node bin/gate.mjs purge --root D:/Server/news-gate --apply     # deletes exactly those candidates
 ```
 
-- The daemon runs the same pass once a month, between 03:00 and 04:30 PHT (never inside the 04:50-07:30 window), and writes `logs\purge-YYYY-MM.jsonl`. It only logs while `retention.apply` in `config/gate.json` is `false` (the shipped value). Read the first month's log, then flip it to `true` in a commit and a new tag.
+- The daemon runs the same pass once a month, between 03:00 and 04:30 PHT (it ends before the 04:50 preflight), and writes `logs\purge-YYYY-MM.jsonl`. It only logs while `retention.apply` in `config/gate.json` is `false` (the shipped value). Read the first month's log, then flip it to `true` in a commit and a new tag.
 - A delete is refused if the path is outside `D:\Server\news-gate` (or the configured uploads folder). Links and junctions are skipped, never followed.
 - The first real deletion cannot happen before the oldest day is 90 days old, so a fresh install purges nothing for 3 months.

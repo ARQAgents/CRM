@@ -86,7 +86,7 @@ I added one check that SPEC lacks. At 06:55 the gate re-fetches the poster post 
 3. Render runs `node video/build.mjs cut/episode.json out/<date>/cut --render` with `KOKORO_CACHE` set. Re-hash `cut/episode.json` before spawning and again before upload.
 4. Upload and schedule per the spec. The caption is re-hashed against what message C showed.
 5. Poll the poster every 30 s from 07:00 to 07:30. Mark the ledger published only on `done`.
-6. **Timing is derived, not hardcoded:** `cutoff = publishAt - renderP95 - 5 (upload) - 10 (safety)`. At startup the gate asserts the review window (request time to cutoff) is at least 30 min, and refuses to start otherwise. If the window is too short, move `publishAt` later. Do not shorten the review.
+6. **SUPERSEDED (Dec 2026): there is no approval cutoff and no fixed publish time; see SPEC-phase2.md, Daily timeline. Approval is open until 23:59:59, render starts at the cut approval, the post goes out render done + upload_min. The text below is the original design.** **Timing is derived, not hardcoded:** `cutoff = publishAt - renderP95 - 5 (upload) - 10 (safety)`. At startup the gate asserts the review window (request time to cutoff) is at least 30 min, and refuses to start otherwise. If the window is too short, move `publishAt` later. Do not shorten the review.
 
 ## Editor pass (P1)
 

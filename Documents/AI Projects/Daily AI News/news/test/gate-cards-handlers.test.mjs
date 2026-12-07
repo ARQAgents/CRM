@@ -80,8 +80,8 @@ test("acc3: red flow: a tap alone and wrong text do not approve; the exact strin
   assert.equal(ok.day.stories[0].status, "APPROVED");
   assert.deepEqual(ok.logs.map((l) => [l.event, l.typed_text, l.result ?? null]), [["red_confirm_typed", `APPROVE RED ${s.sid6}`, "accepted"], ["approve", `APPROVE RED ${s.sid6}`, null]]);
   assert.equal(ok.logs[1].text_sha256, s.story_sha); assert.equal(ok.logs[1].archive_sha256, s.archive_sha);
-  // after the cutoff nothing is accepted
-  assert.equal(handleText({ ...dayW }, { kind: "text", text: `APPROVE RED ${s.sid6}`, date: at("06:15"), messageId: 1 }, { ...t0, now: at("06:15") }).day.stories[0].status, "RED_CONFIRM_WAIT");
+  // once the day is over nothing is accepted
+  assert.equal(handleText({ ...dayW }, { kind: "text", text: `APPROVE RED ${s.sid6}`, date: at("23:59:59"), messageId: 1 }, { ...t0, now: at("23:59:59") }).day.stories[0].status, "RED_CONFIRM_WAIT");
   // typing the confirmation with nothing waiting changes nothing
   assert.equal(handleText(g.day, { kind: "text", text: `APPROVE RED ${s.sid6}`, date: at("05:52"), messageId: 1 }, t0).day, g.day);
 });
@@ -102,7 +102,9 @@ test("acc4: stale vh, wrong nonce, wrong message, closed phase and cutoff are al
   assert.match(refused(tapOf(s, "a", { nonce: "ffff" })), /Stale button/);
   assert.match(refused(tapOf(s, "a", { messageId: 5 })), /Stale card/);
   assert.match(refused({ ...tapOf(s, "a"), data: "garbage" }), /Unknown/);
-  assert.match(refused(tapOf(s, "a"), ctxAt(g, "06:15")), /Cutoff/);
+  assert.match(refused(tapOf(s, "a"), ctxAt(g, "23:59:59")), /Approval window closed/);
+  assert.equal(handleCallback(g.day, tapOf(s, "a"), ctxAt(g, "23:59:58")).day.stories[0].status, "APPROVED"); // no early cutoff: open until the last second
+  assert.equal(handleCallback(g.day, tapOf(s, "a"), ctxAt(g, "06:15")).day.stories[0].status, "APPROVED");
   assert.match(refused(tapOf(s, "a"), t0, { ...g.day, phase: "CUT_APPROVED" }), /closed/);
   assert.match(refused(tapOf(s, "a"), t0, null), /No active day/);
   assert.match(refused({ ...tapOf(s, "a"), data: `v1:a:${"abcdef"}:${s.story_sha.slice(0, 6)}:${s.nonce}` }), /Stale card/); // unknown story
@@ -134,7 +136,7 @@ test("cut: confirm needs the current cut id and nonce; undo voids the cut; fewer
   const day = { ...g.day, phase: "CUT_PROPOSED", stories, cut: { cut_sha: cut.cutSha, msg_id: 2000, nonce: "ab12", skip: false } };
   const tap = (act, over = {}) => ({ kind: "callback", data: `v1:${act}:cut:${over.vh ?? cut.cutSha.slice(0, 6)}:${over.nonce ?? "ab12"}`, messageId: over.messageId ?? 2000 });
   for (const bad of [tap("ca", { nonce: "0000" }), tap("ca", { vh: "000000" }), tap("ca", { messageId: 1 })]) assert.equal(handleCallback(day, bad, t0).day, day);
-  assert.equal(handleCallback(day, tap("ca"), ctxAt(g, "06:15")).day, day);
+  assert.equal(handleCallback(day, tap("ca"), ctxAt(g, "23:59:59")).day, day);
   const ok = handleCallback(day, tap("ca"), t0);
   assert.equal(ok.day.phase, "CUT_APPROVED"); assert.equal(ok.day.cut.nonce, null);
   assert.deepEqual([ok.logs[0].event, ok.logs[0].cut_sha, ok.logs[0].draft_episode_sha], ["cut_approved", cut.cutSha, g.day.draft.episode_sha]);
@@ -149,11 +151,11 @@ test("cut: confirm needs the current cut id and nonce; undo voids the cut; fewer
   assert.match(handleCallback(two, { ...tap("ca"), data: "v1:ca:cut:000000:ab12" }, t0).answer, /Not enough|Stale/);
   // message C and its keyboard
   const rej = [{ sid6: g.day.stories[3].sid6, headline: g.draft.svs[3].ep.headline, why: "rejected" }];
-  const msg = cutMessage({ date: g.day.date, approved: g.day.stories.slice(0, 3), rejected: rej, cut: { ...cut, sources: cut.files["sources.txt"], lang: "en" }, minApproved: 3, cutoff: g.sched.cutoff });
-  assert.ok(msg.includes(cut.caption.trim()) && msg.includes("Corrections: ryan@arqagents.com") && msg.includes("(rejected)") && msg.includes("06:15:00 PHT"));
+  const msg = cutMessage({ date: g.day.date, approved: g.day.stories.slice(0, 3), rejected: rej, cut: { ...cut, sources: cut.files["sources.txt"], lang: "en" }, minApproved: 3, expiresAt: g.sched.expiresAt });
+  assert.ok(msg.includes(cut.caption.trim()) && msg.includes("Corrections: ryan@arqagents.com") && msg.includes("(rejected)") && msg.includes("23:59:59 PHT"));
   assert.deepEqual(flat(keyboardC(cut, "ab12", 3, 3)).map((k) => k.text), ["Approve cut & render", "Cancel day"]);
   assert.deepEqual(flat(keyboardC(cut, "ab12", 2, 3)).map((k) => k.text), ["Skip day"]);
-  assert.ok(cutMessage({ date: g.day.date, approved: g.day.stories.slice(0, 2), rejected: rej, cut, minApproved: 3, cutoff: g.sched.cutoff }).includes("the day will be skipped"));
+  assert.ok(cutMessage({ date: g.day.date, approved: g.day.stories.slice(0, 2), rejected: rej, cut, minApproved: 3, expiresAt: g.sched.expiresAt }).includes("the day will be skipped"));
 });
 
 test("commands: /skip /hold /retry /pending /takedown /status /help", () => {
@@ -172,7 +174,7 @@ test("commands: /skip /hold /retry /pending /takedown /status /help", () => {
   const pf = { ...g.day, phase: "PUBLISH_FAILED", finalized: true, render: { mp4_sha: "x" }, publish: { when_ms: at("07:00") } };
   const rt = cmd(pf, "/retry", ctxAt(g, "07:05"));
   assert.equal(rt.day.phase, "RENDERED"); assert.equal(rt.day.publish.retry_when, at("07:07")); assert.equal(rt.day.finalized, false);
-  assert.match(cmd(pf, "/retry", ctxAt(g, "07:30")).send[0].text, /Past 07:30/);
+  assert.match(cmd(pf, "/retry", ctxAt(g, "07:30")).send[0].text, /Retry window/);
   assert.match(cmd({ ...pf, render: {} }, "/retry", ctxAt(g, "07:05")).send[0].text, /No rendered video/);
   assert.deepEqual(cmd(g.day, "/takedown 2026-12-05 wrong name").effects, [{ type: "takedown", date: "2026-12-05", reason: "wrong name" }]);
   assert.match(cmd(g.day, "/takedown yesterday").send[0].text, /Usage/);

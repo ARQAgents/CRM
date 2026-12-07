@@ -12,27 +12,26 @@ export const pht = (ms) => `${manilaParts(ms).date} ${manilaParts(ms).hhmmss} PH
 export const isoManila = (ms) => { const p = manilaParts(ms); return `${p.date}T${p.hhmmss}+08:00`; };
 export const addDays = (date, n) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
 
-// Every deadline of one gate day, in epoch ms. cutoff is derived: publishAt - render p95 - upload - safety.
+// The deadlines of one gate day, in epoch ms. There is NO approval cutoff and NO fixed publish slot: approval stays open until
+// expiresAt (23:59:59 PHT of the gate day); a render starts the moment the cut is approved and the post goes out upload_min
+// after the render is done (see schedulePublish). Everything after approval is relative to the approval, never to a clock time.
 export function buildSchedule(date, cfg) {
   const t = (k) => manilaTime(date, cfg.schedule[k]);
-  const r = cfg.render;
-  const publishAt = t("publish_at");
-  const cutoff = publishAt - (r.p95_min + r.upload_min + r.safety_min) * MIN;
   return {
     preflight: t("preflight"), run: t("run"), startNotAfter: t("start_not_after"), editorDeadline: t("editor_deadline"),
-    publishAt, hardStop: t("hard_stop"), cutoff,
-    recheckAt: publishAt - cfg.schedule.recheck_lead_min * MIN,
-    renderStartNotAfter: publishAt - (r.p95_min + r.upload_min) * MIN, // a render started later cannot finish and upload in time
-    renderDoneBy: publishAt - r.upload_min * MIN,
-    reminders: cfg.schedule.reminders_before_cutoff_min.map((m) => ({ key: `T-${m}`, at: cutoff - m * MIN })),
+    expiresAt: Date.parse(`${date}T23:59:59+08:00`),
+    reminders: cfg.schedule.reminders.map((hhmm) => ({ key: `R-${hhmm}`, at: manilaTime(date, hhmm) })),
   };
 }
 
-// Refuse to run when the human review window is too short. If it is, move publish_at later; never shorten the review.
-export function assertReviewWindow(cfg, date = "2026-01-01") {
-  const s = buildSchedule(date, cfg);
-  const requestBy = cfg.editor.enabled ? s.editorDeadline : s.run + cfg.pipeline.timeout_min * MIN;
-  const window = (s.cutoff - requestBy) / MIN;
-  if (window < cfg.min_review_window_min) throw new Error(`review window is ${window} min (cutoff ${pht(s.cutoff)}), need ${cfg.min_review_window_min}: move schedule.publish_at later`);
-  return window;
+// Startup check of the timeline in config/gate.json. Throws one readable Error.
+export function assertSchedule(cfg) {
+  const hhmm = (v, k) => { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v))) throw new Error(`config schedule.${k} must be HH:MM, got ${JSON.stringify(v)}`); return v; };
+  const s = cfg.schedule ?? {};
+  const order = ["preflight", "run", "start_not_after", "editor_deadline"].map((k) => hhmm(s[k], k));
+  if (order.some((v, i) => i && v <= order[i - 1])) throw new Error("config schedule must satisfy preflight < run < start_not_after < editor_deadline");
+  if (!Array.isArray(s.reminders)) throw new Error("config schedule.reminders must be a list of HH:MM times");
+  s.reminders.forEach((v, i) => { hhmm(v, `reminders[${i}]`); if (i && v <= s.reminders[i - 1]) throw new Error("config schedule.reminders must be ascending"); });
+  for (const k of ["recheck_lead_min", "publish_grace_min"]) if (!(s[k] > 0)) throw new Error(`config schedule.${k} must be a positive number`);
+  for (const k of ["p95_min", "upload_min", "safety_min"]) if (!(cfg.render?.[k] > 0)) throw new Error(`config render.${k} must be a positive number`);
 }

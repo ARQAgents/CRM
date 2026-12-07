@@ -1,7 +1,7 @@
 import { readFileSync, mkdirSync, appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { loadEnvFile } from "./env.mjs";
-import { assertReviewWindow, manilaDate, manilaParts } from "./time.mjs";
+import { assertSchedule, manilaDate, manilaParts } from "./time.mjs";
 import { acquireLock, lockPath } from "./state.mjs";
 import { createTg, createPoller } from "./tg.mjs";
 import { createPoster } from "./poster.mjs";
@@ -27,7 +27,7 @@ export function assertConfig(cfg, { dryRunDay = false } = {}) {
   if (!/^[a-z0-9-]+$/.test(String(cfg.channel))) throw new Error("config channel must be lowercase letters, digits and dashes");
   if (!(cfg.tick_sec >= 5)) throw new Error("config tick_sec must be at least 5");
   if (cfg.render?.measured !== true && !dryRunDay) throw new Error("render.measured is false in config/gate.json: time 5 renders on the G7, write the p95 into render.p95_min and set measured true (or start with --dry-run-day)");
-  assertReviewWindow(cfg); // throws when the human review window is under min_review_window_min
+  assertSchedule(cfg);
   if (!dryRunDay && !(typeof cfg.poster?.page_id === "string" && cfg.poster.page_id)) throw new Error("config poster.page_id is not set: the live gate will not post without the Page id");
 }
 

@@ -13,26 +13,33 @@ The Haiku pipeline writes a legally-sensitive daily news episode; nothing may re
 | Language default | **EN for launch, Taglish after a voice test.** SPEC.md says taglish; override because Kokoro speaks Taglish via a homemade G2P (unvalidated listener quality) and the Filipino allegation list is the weakest legal control. Flip `lang` in `config/gate.json` after 5 consecutive approved EN days AND the founder approves a Taglish sample voice. |
 | Platform | Facebook Page only (ARQAgents). No IG/TikTok in this phase. |
 | Edits | **Reject-only.** No typed text replacement: any edit invalidates the claim check, support ids, and archive hash. A bad story is rejected, not fixed. |
-| Timeout | No decision by cutoff = no publish, ever. Never auto-approve, never "approve on silence". |
+| Timeout | No decision by 23:59:59 of the gate day = no publish, ever. Never auto-approve, never "approve on silence". |
 | Partial approval | Approved stories >= 3 -> re-assemble the cut from approved stories only (code, no LLM) and ask for one final confirm. < 3 -> skip the day. |
 | Human-rejected stories | Stay blocked in the ledger 30 days (reappearing tomorrow is the worst outcome). Expired/skipped day frees its stories. |
 | Runtime | One Node app under PM2 on the G7: `news-gate` (scheduler + Telegram long-poll bot + poster client). No PowerShell jobs, no webhook (G7 is behind NAT). |
 | Timezone | All times computed in `Asia/Manila` via Intl, never machine-local time (the Acer clock is on UTC+7; do not trust either box's zone). |
 
 ## Daily timeline (PHT, all configurable in `config/gate.json`)
+There is **no approval cutoff and no fixed publish slot** (founder decision, Dec 2026: "no expiry on the approval, let the dependencies adjust on the approval time; the only expiry is when it was not approved on the day (11:59pm)"). Everything after the approval is relative to the approval moment.
 | Time | Step | If it fails |
 |---|---|---|
 | 04:55 | Preflight: poster up (`GET /api/status`), FB token valid, Telegram reachable, free disk on D:, API spend cap OK | Telegram alert, day = SKIPPED_PREFLIGHT |
 | 05:00 | `node bin/news.mjs run --lang en` (child process, 20 min timeout) | exit 2/3/4/5 -> alert with reason, day SKIPPED |
 | 05:30 | Claude editor pass window closes (task runs ~05:15-05:30) | no notes by 05:40 -> proceed, card says "Editor pass: not received" |
-| 05:45 | Approval request sent (per-story cards, see below) | send failure retried 3x then alert via log + PM2 |
-| 06:00, 06:10 | Reminder (one line, no content change) | - |
-| **06:15** | **Approval cutoff.** Undecided stories = REJECTED(timeout); day EXPIRED if < 3 approved | notify "No publish today (timeout)" |
-| after final confirm | Render: `node video/build.mjs <approved episode.json> <outDir> --render` | render budget 30 min; fail/overrun -> no publish, alert |
-| 07:00 | Poster publishes (scheduled via poster, see Publish) | poster failure -> alert at 07:02 |
-| 07:30 | Hard stop: a post that is not published by 07:30 is never auto-published | founder may `/retry` manually |
+| ~05:03-05:45 | Approval request sent as soon as the draft exists (per-story cards, see below) | send failure retried 3x then alert via log + PM2 |
+| `schedule.reminders` (default 06:30, 09:00, 12:00, 17:00, 21:00, 23:00) | One-line reminder, only while a decision or the cut confirm is still pending, and only for times after the cards went out. If the gate was down and several are due, one message is sent. | - |
+| any time until 23:59:58 | The approval window is open. The approved set is final when every story is decided, at least `min_approved` (3) are approved, any red-story typed confirmation is resolved, and the founder taps **Approve cut & render**. | - |
+| **23:59:59** | **The only expiry.** Still undecided stories = REJECTED(timeout); day EXPIRED if the cut was not confirmed; summary sent | notify "No publish today (timeout)" |
+| at the cut approval | Render starts immediately: `node video/build.mjs <approved episode.json> <outDir> --render`. Timeout = `render.p95_min + render.safety_min` counted from the render start. One render at a time on the machine. | fail/overrun -> no publish, alert |
+| render done | The post is scheduled for **render done + `render.upload_min`** (default 5 min): the video is never held back for a slot. | poster failure -> alert, retried until `publish_grace_min` after the intended time, then PUBLISH_FAILED |
+| scheduled time - `recheck_lead_min` | Pre-publish re-check of the scheduled poster post (still there, same caption/media/time) | mismatch -> post deleted, alert |
+| scheduled time + `publish_grace_min` (30) | A post not confirmed by then is PUBLISH_UNKNOWN (never auto-retried; founder checks the Page) | founder `/confirm-published` or `/confirm-not-published` |
 
-Final confirm must arrive by 06:15 too. Cutoff must be validated: cody measures G7 render time on the 4-story sample in P0; if p95 render > 30 min, move cutoff earlier (do not shorten the safety review).
+An approval at 05:10 posts at about 05:50; at 09:30 at about 10:50; at 23:58 after midnight (about 00:40). Expiry concerns the approval only: a render or publish already under way when the clock passes midnight is allowed to finish.
+
+**The day after.** Each gate day has its own state file, output directory, run records, approver log and poster post, all keyed by its date, so a day still rendering or scheduled at 04:55 does not touch the new day. The gate keeps advancing yesterday and today every tick. Two rules keep them apart: only one render runs at a time (a day waiting to render lets the other day's render finish first), and a Telegram tap is routed to the day that owns the message (commands such as `/hold` go to yesterday's day while it is still in flight). The summary is sent once, the moment the day reaches a terminal state (published, expired, skipped, failed, held), not at a fixed time; a `/retry` or `/confirm-*` reopens the day and the final outcome gets its own summary.
+
+`render.p95_min` is still measured on the G7 (`render.measured`), now only to size the render timeout, not to derive a cutoff.
 
 ## Telegram flow
 Bot: its own BotFather bot ("ARQ News Gate"). Token + approver id in `D:\Server\news-gate\.env` on the G7 only (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_APPROVER_ID`). Never logged, never committed, never sent to Claude.
@@ -69,26 +76,26 @@ Buttons are only on message B, so the approver must scroll past the evidence: `[
 
 **RED banner (allegation:true):** top of card A: `RED - ALLEGATION STORY. Matched: [words]. Lines: [..]. Corroborated by: domainA, domainB.` No Approve button. Buttons: `[Reject] [Approve (type to confirm)]`. The second sends: `Type exactly: APPROVE RED 7aee` (id = first 4 of story id). Exact, case-sensitive text from the approver within 10 min = approved; anything else is ignored with a reply; a button tap alone never approves a red story. Attribution words ("according to", "alleged") shown highlighted in the lines.
 
-### After all stories decided (or at cutoff)
+### After all stories decided (or at 23:59:59)
 Message C: the cut. Shows: approved count, rejected list (with reason: rejected / timeout), the final caption.txt text, final sources.txt, estimated duration, language. Buttons: `[Approve cut & render] [Cancel day]`. Only this tap starts the render. Fewer than 3 approved: message says "Only N approved: day will be skipped", button is `[Skip day]`.
 Then: dropped stories digest (message D, sent right after the cards, informational): each dropped story, its flags and actions from `episode.meta.json`, so the approver sees what the machine refused. No buttons.
 
 ### Commands
-`/status` (today's state, per-story decisions, scheduled time) | `/pending` (resend undecided cards) | `/hold` (cancel the scheduled publish; allowed until 07:00, calls `DELETE /api/posts/:id` on the poster) | `/skip` (skip today) | `/retry` (retry a failed publish, only before 07:30) | `/takedown <YYYY-MM-DD>` (runbook, below) | `/help`.
+`/status` (today's state, per-story decisions, scheduled time) | `/pending` (resend undecided cards) | `/hold` (cancel the scheduled publish; allowed until 2 minutes before its scheduled time, calls `DELETE /api/posts/:id` on the poster) | `/skip` (skip today) | `/retry` (retry a failed publish, within publish_grace_min of its scheduled time) | `/takedown <YYYY-MM-DD>` (runbook, below) | `/help`.
 
 ## State machine (persisted to `data/gate/<date>.json`, atomic write + `.bak`; resumes after PM2 restart; expired by time on resume)
 Day:
 `IDLE -> GATHERING -> DRAFTED -> AWAITING_APPROVAL -> CUT_PROPOSED -> CUT_APPROVED -> RENDERING -> RENDERED -> SCHEDULED -> PUBLISHED`
-Terminal alternatives: `SKIPPED_PREFLIGHT | SKIPPED_PIPELINE (exit 2/3/4/5) | EXPIRED (cutoff, < 3 approved or cut unconfirmed) | SKIPPED_BY_FOUNDER | HELD | RENDER_FAILED | PUBLISH_FAILED | TAKEN_DOWN`.
+Terminal alternatives: `SKIPPED_PREFLIGHT | SKIPPED_PIPELINE (exit 2/3/4/5) | EXPIRED (23:59:59, < 3 approved or cut unconfirmed) | SKIPPED_BY_FOUNDER | HELD | RENDER_FAILED | PUBLISH_FAILED | TAKEN_DOWN`.
 Story: `PENDING -> APPROVED | REJECTED | REJECTED_TIMEOUT` (red: `PENDING -> RED_CONFIRM_WAIT -> APPROVED | REJECTED`).
 Rules: only forward transitions plus founder Undo before CUT_APPROVED; every transition is one approver-log line; a second `run` for the same date is refused unless founder issues `/skip` first (no silent re-draft after cards were sent; `--force` on gate days requires a fresh request message and invalidates old buttons through the `vhash`).
 Ledger: PUBLISHED -> `ledger mark published`; individually rejected stories keep `drafted` (blocked 30d); EXPIRED/SKIPPED day -> stories freed (`rejected` state). Cody: current ledger CLI marks per date; add a per-story mark.
 
 ## Publish via social-poster (read from `server.js`; poster listens 127.0.0.1:3100, local-only, CSRF: no `Origin` header, JSON `Content-Type`)
 1. `POST /api/upload`, raw mp4 body, header `x-filename: arq-daily-ai-news-<date>.mp4` -> `{file}` (uuid.mp4, 2 GB cap).
-2. `POST /api/post` JSON: `{platforms:["facebook"], caption:<approved caption.txt>, media:{file}, page:<ARQAgents Page id>, when:<ISO of 07:00 PHT>}` -> post `{id, status:"scheduled"}`. `when` must be in the future or the poster rejects it. Poster tick = 20 s, so publish lands 07:00:00-07:00:20. Poster rule: >30 min late becomes `missed`, never auto-published (fits our 07:30 stop).
+2. `POST /api/post` JSON: `{platforms:["facebook"], caption:<approved caption.txt>, media:{file}, page:<ARQAgents Page id>, when:<ISO of render done + upload_min, PHT>}` -> post `{id, status:"scheduled"}`. `when` must be in the future or the poster rejects it. Poster tick = 20 s, so publish lands within 20 s of `when`. Poster rule: >30 min late becomes `missed`, never auto-published (matches publish_grace_min).
 3. Store poster `post.id` in the gate state (idempotency: on restart, never POST twice for the same date; check `GET /api/posts` for the id first).
-4. Poll `GET /api/posts` after 07:00 until status `done|failed|partial|missed`; Telegram message with result and FB post id/permalink from `results.facebook`. Cody confirms the result shape in the poster's `fbPost`; if no permalink is returned, compose from page id + post id.
+4. Poll `GET /api/posts` after the scheduled time until status `done|failed|partial|missed`; Telegram message with result and FB post id/permalink from `results.facebook`. Cody confirms the result shape in the poster's `fbPost`; if no permalink is returned, compose from page id + post id.
 5. Takes the artifacts from `out/<date>/` only after re-checking that the sha256 of the episode.json being rendered equals the approved cut hash (render and publish refuse otherwise).
 6. Poster is a separate PM2 app; the gate holds no Facebook credentials. Poster production path on the G7 and its Page id must be recorded in `config/gate.json` (the copy found on the Acer is a worktree, not the live one). Known blocker: the poster's FB Page token expired 2026-10-29 per the build log; preflight must prove it valid before this phase is called done.
 7. Poster does not delete from Facebook (its DELETE only removes its own record). Takedown from Facebook is manual in MVP (see runbook).
@@ -118,7 +125,7 @@ Keep 2 years then delete: `out/<date>/sources/`, `episode.json`, `episode.meta.j
 ## Scope and priority
 **P0 (nothing publishes without these)**
 1. `news-gate` PM2 app: scheduler, preflight, pipeline run, state file, restart-safe, Manila time.
-2. Telegram bot: approver allowlist, per-story card + evidence messages, approve/reject, stale-card protection, red typed confirmation, cut message, cutoff = no publish, reminders, dropped-stories digest.
+2. Telegram bot: approver allowlist, per-story card + evidence messages, approve/reject, stale-card protection, red typed confirmation, cut message, no approval before 23:59:59 = no publish, reminders, dropped-stories digest.
 3. Re-assembly of an approved subset (>= 3), render call, hash check, poster upload + scheduled post, publish result poll.
 4. Approver log (hash-chained) and archive paths.
 5. Caption template carries correction contact; `/takedown` + runbook file `docs/takedown-runbook.md`.
@@ -127,7 +134,7 @@ Keep 2 years then delete: `out/<date>/sources/`, `episode.json`, `episode.meta.j
 
 **P1**
 - Editor pass task + notes display (ships if Desktop runs on the G7).
-- Video preview to Telegram (480p, <= 50 MB) after render, before 07:00, with `/hold`.
+- Video preview to Telegram (480p, <= 50 MB) after render, before the scheduled post time, with `/hold`.
 - Nightly backup, monthly purge job, `/correct` helper.
 - Taglish flip after voice approval.
 
@@ -150,13 +157,13 @@ Keep 2 years then delete: `out/<date>/sources/`, `episode.json`, `episode.meta.j
 2. For each story the cards show: headline, script, why, source URLs (match sources.txt), per-line verbatim support + asserter + URL, named entities with public/private flag, wire evidence line when present, copy-overlap value vs limit 8, editor line. A fixture with a private-name entity shows no Approve button.
 3. An `allegation:true` fixture shows the RED banner with matched words and corroborating domains; button tap alone does not approve; typing a wrong string does not approve; `APPROVE RED <id4>` does; the log records the typed text.
 4. A tap on a card whose text changed (stale `vhash`) is refused.
-5. No decision by 06:15 -> state EXPIRED, no render, no poster call, notification sent. Reproduce with a mocked clock. A story without a decision at cutoff is REJECTED_TIMEOUT.
+5. No decision by 23:59:59 -> state EXPIRED (and not one second earlier), no render, no poster call, notification sent. Reproduce with a mocked clock. A story without a decision at expiry is REJECTED_TIMEOUT.
 6. 4 stories, 3 approved -> cut message lists 3, re-assembled episode passes `validate.mjs`, caption/sources.txt match the 3 stories, rendered video has 3 stories. 2 approved -> day skipped, no render.
 7. Render starts only after the cut approval; episode sha256 changed after approval -> render/publish refused.
-8. Publish: poster receives upload + `POST /api/post` with `when` 07:00 PHT, platform `facebook` only, caption = approved caption; no duplicate post after a PM2 restart mid-day; `/hold` deletes the scheduled poster post; nothing is published after 07:30 automatically.
+8. Publish: poster receives upload + `POST /api/post` with `when` = render done + upload_min (PHT), platform `facebook` only, caption = approved caption; no duplicate post after a PM2 restart mid-day; `/hold` deletes the scheduled poster post; a post not confirmed publish_grace_min after its time is PUBLISH_UNKNOWN, never auto-retried.
 9. Preflight failure (poster down, FB token invalid, spend cap) sends an alert and skips the day.
 10. Approver log: every action present with ts, user id, story id, text sha256, archive sha256; editing a past line breaks the chain verification (`node gate.mjs verify-log <date>`).
-11. Restart `news-gate` at each state: resumes without resending cards or double-posting; restart after cutoff -> EXPIRED.
+11. Restart `news-gate` at each state: resumes without resending cards or double-posting; restart after 23:59:59 -> EXPIRED; restart earlier resumes the open approval window.
 12. `/takedown` produces `takedown.json`, marks ledger, keeps archive, logs the event; a taken-down story does not return within 30 days.
 13. Editor notes: valid file shown, stale hash ignored, missing file does not delay the 05:45 request, notes with markup/injection text render as plain text and change no state.
 14. Times are correct when the machine zone is UTC+7 or UTC (mock both).
@@ -167,6 +174,6 @@ Keep 2 years then delete: `out/<date>/sources/`, `episode.json`, `episode.meta.j
 ## Open questions for the founder (decide before build)
 1. Is Claude Desktop installed and left running on the G7? If not, editor pass = P1.
 2. Confirm EN-at-launch default (overrides SPEC taglish).
-3. Confirm the 06:15 cutoff after cody's G7 render timing.
+3. Confirm render.p95_min after cody's G7 render timing (it sizes the render timeout only).
 4. Confirm the Page id and the live poster install path on the G7; renew the FB Page token if still expired.
 5. Accept the single-person correction SLA risk (no backup responder) or name one.

@@ -17,10 +17,12 @@ export const SPECS4 = [{ region: "global" }, { region: "global" }, { region: "ph
 
 // A whole gate world on temp dirs: fake Telegram + fake poster over real HTTP, a scripted runner, a mock clock.
 // make() returns a fresh gate over the same disk (= a PM2 restart).
-export async function world({ specs = SPECS4, start = "04:50", cfgOver = {}, date = D } = {}) {
+// uploadMin = render.upload_min: the gap between render done and the post. Default 100 so a render finishing at 05:20 posts at 07:00 (keeps the older fixed-time timings readable); tests of the real default pass 5.
+export async function world({ specs = SPECS4, start = "04:50", cfgOver = {}, date = D, uploadMin = 100 } = {}) {
   const root = tmpDir(), outRoot = join(root, "out"), dataDir = join(root, "data");
   mkdirSync(dataDir, { recursive: true });
-  const cfg = { ...loadGateCfg(), ...cfgOver };
+  const base = loadGateCfg();
+  const cfg = { ...base, ...(uploadMin ? { render: { ...base.render, upload_min: uploadMin } } : {}), ...cfgOver };
   const clock = { now: at(start, date), set(hhmm, d = date) { this.now = at(hhmm, d); } };
   const fk = await fakeTelegram({ now: () => clock.now });
   const fp = await fakePoster({ now: () => clock.now });
@@ -32,26 +34,26 @@ export async function world({ specs = SPECS4, start = "04:50", cfgOver = {}, dat
     kill(pid) { const j = jobs.get(pid); if (j) { j.alive = false; j.exit = 137; } },
   };
   const w = {
-    root, outRoot, dataDir, cfg, fk, fp, clock, runner, date, logs: [], failPoster: null,
+    root, outRoot, dataDir, cfg, fk, fp, clock, runner, date, logs: [], failPoster: null, withSummary: false,
     preflight: async () => ({ ok: true }),
     draft: null,
     make() {
       const tg = createTg({ token: fk.token, baseUrl: fk.url, sleep: async () => {} });
       const real = createPoster({ baseUrl: fp.url });
       const poster = { ...real, createPost: async (a) => { const r = await real.createPost(a); if (w.failPoster === "after_create") { w.failPoster = null; throw new Error("connection lost after create"); } return r; } };
-      return createGate({ cfg, root, outRoot, dataDir, approverId: ME, tg, poster, runner, preflight: (a) => w.preflight(a), clock: () => clock.now, templates: loadConfig().templates, log: (e) => w.logs.push(e) });
+      return createGate({ cfg, root, outRoot, dataDir, approverId: ME, tg, poster, runner, preflight: (a) => w.preflight(a), clock: () => clock.now, templates: loadConfig().templates, log: (e) => w.logs.push(e), ...(w.withSummary ? { summary: (d) => `SUMMARY ${d.date}: ${d.phase}` } : {}) });
     },
     day: (d = date) => loadDay(dayPath(root, cfg.channel, d)),
     ledger: () => readLedger(join(dataDir, "ledger.jsonl")),
-    finishPipeline(exit = 0) {
+    finishPipeline(exit = 0, d = date) {
       const j = [...jobs.values()].find((x) => x.kind === "pipeline" && x.alive); j.alive = false; j.exit = exit;
       if (exit !== 0) return;
-      w.draft = makeDraft(outRoot, { date, specs });
-      commitEpisode(join(dataDir, "ledger.jsonl"), date, w.draft.allIds.map((id, i) => ({ id, date, state: "drafted", region: specs[i].region, title_norm: id, canonical_urls: [], entities: [], numbers: [], outlets: [] })));
+      w.draft = makeDraft(outRoot, { date: d, specs });
+      commitEpisode(join(dataDir, "ledger.jsonl"), d, w.draft.allIds.map((id, i) => ({ id, date: d, state: "drafted", region: specs[i].region, title_norm: id, canonical_urls: [], entities: [], numbers: [], outlets: [] })));
     },
-    finishRender(exit = 0) {
+    finishRender(exit = 0, d = date) {
       const j = [...jobs.values()].find((x) => x.kind === "render" && x.alive); j.alive = false; j.exit = exit;
-      if (exit === 0) writeFileSync(join(outRoot, date, "cut", `arq-daily-ai-news-${date}.mp4`), Buffer.from("fake mp4 bytes"));
+      if (exit === 0) writeFileSync(join(outRoot, d, "cut", `arq-daily-ai-news-${d}.mp4`), Buffer.from("fake mp4 bytes"));
     },
     // synthetic Telegram updates straight into onUpdate (the wire path is covered in gate-tg.test.mjs)
     n: 1000,
@@ -65,5 +67,5 @@ export async function world({ specs = SPECS4, start = "04:50", cfgOver = {}, dat
   return w;
 }
 // run one tick on a brand-new gate (restart every time)
-export async function tickAt(w, hhmm) { w.clock.set(hhmm); const g = w.make(); await g.tick(); return g; }
+export async function tickAt(w, hhmm, d = w.date) { w.clock.set(hhmm, d); const g = w.make(); await g.tick(); return g; }
 export { D, at, readFileSync };

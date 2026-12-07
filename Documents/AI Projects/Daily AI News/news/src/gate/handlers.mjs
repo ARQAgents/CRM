@@ -29,7 +29,7 @@ export function handleCallback(day, ev, ctx) {
   if (p.nonce !== s.nonce) return none(day, s.status === target ? `Already ${target.toLowerCase()}` : "Stale button. Send /pending.");
   const open = p.act === "u" ? ["AWAITING_APPROVAL", "CUT_PROPOSED"] : ["AWAITING_APPROVAL"];
   if (!open.includes(day.phase)) return none(day, "Decisions are closed for today");
-  if (ctx.now >= ctx.sched.cutoff) return none(day, "Cutoff passed");
+  if (ctx.now >= ctx.sched.expiresAt) return none(day, "Approval window closed");
 
   switch (p.act) {
     case "a":
@@ -65,7 +65,7 @@ function cutAction(day, p, ev, ctx) {
   if (ev.messageId !== c.msg_id) return none(day, "Stale cut message");
   if (p.vh !== c.cut_sha?.slice(0, 6) && !c.skip) return none(day, "Stale cut");
   if (p.nonce !== c.nonce) return none(day, "Stale button");
-  if (ctx.now >= ctx.sched.cutoff) return none(day, "Cutoff passed");
+  if (ctx.now >= ctx.sched.expiresAt) return none(day, "Approval window closed");
   if (p.act === "cx") return { day: transition({ ...day, cut: { ...c, nonce: null } }, "SKIPPED_BY_FOUNDER", ctx.now), answer: "Day skipped", send: [], logs: [{ event: "skipped", cut_sha: c.cut_sha, draft_episode_sha: day.draft?.episode_sha, reason: "founder skipped at the cut" }], effects: [{ type: "refresh_cut" }] };
   if (p.act === "ca") {
     if (c.skip || approvedOf(day).length < ctx.cfg.min_approved) return none(day, "Not enough approved stories");
@@ -91,7 +91,7 @@ export function handleText(day, ev, ctx) {
   const until = r.tg_request_ms != null ? r.tg_request_ms + ctx.cfg.red_wait_min * 60e3 : r.wait_until;
   if (ev.date < ref) return reject("sent_before_wait", "That message was sent before the request. Tap Approve (type to confirm) again.");
   if (ctx.now > r.wait_until || ev.date > until) return reject("expired", "Too late: the 10 minute window passed. Tap Approve (type to confirm) again.");
-  if (day.phase !== "AWAITING_APPROVAL" || ctx.now >= ctx.sched.cutoff) return reject("closed", "Decisions are closed for today.");
+  if (day.phase !== "AWAITING_APPROVAL" || ctx.now >= ctx.sched.expiresAt) return reject("closed", "Decisions are closed for today.");
   const d = setStory(day, waiting.sid6, "APPROVED", { nonce: newNonce(), decided_at: ctx.now, red_wait: null });
   return { day: d, answer: "", send: [{ text: `Approved red story ${waiting.sid6}.` }], logs: [{ ...base, result: "accepted" }, storyLog(day, waiting, "approve", { message_id: ev.messageId, typed_text: ev.text })], effects: [{ type: "refresh_card", sid: waiting.sid6 }] };
 }
@@ -118,14 +118,15 @@ function command(day, text, ctx) {
       if (day?.phase === "PUBLISH_UNKNOWN") return say("Not retrying: the outcome is unconfirmed and the post may be live. Check the Page, then /confirm-published or /confirm-not-published.");
       if (day?.phase !== "PUBLISH_FAILED") return say("No failed publish to retry.");
       if (!day.render?.mp4_sha) return say("No rendered video to publish.");
-      if (ctx.now >= ctx.sched.hardStop) return say("Past 07:30: not auto-published. Post manually if you still want it.");
-      if (ctx.now + 120e3 > ctx.sched.hardStop - 120e3) return say("Too close to the 07:30 hard stop: a retry would be scheduled too late. Post manually if you still want it.");
-      return say("Retrying: scheduling the post for 2 minutes from now.", { day: transition({ ...day, finalized: false, publish: { ...day.publish, retry_when: ctx.now + 120e3, post_id: null, result: null } }, "RENDERED", ctx.now), logs: [{ event: "retry", reason: "/retry" }] });
+      const until = (day.publish?.when_ms ?? day.phase_started_at) + ctx.cfg.schedule.publish_grace_min * 60e3; // the retry window closes publish_grace_min after the planned post time
+      if (ctx.now >= until) return say(`Retry window (${ctx.cfg.schedule.publish_grace_min} min after the scheduled time) is over: not auto-published. Post manually if you still want it.`);
+      if (ctx.now + 120e3 > until - 120e3) return say("Too close to the end of the retry window: a retry would be scheduled too late. Post manually if you still want it.");
+      return say("Retrying: scheduling the post for 2 minutes from now.", { day: transition({ ...day, finalized: false, summary_sent: null, publish: { ...day.publish, retry_when: ctx.now + 120e3, post_id: null, result: null } }, "RENDERED", ctx.now), logs: [{ event: "retry", reason: "/retry" }] });
     }
     case "/confirm-published": case "/confirm-not-published": {
       if (day?.phase !== "PUBLISH_UNKNOWN") return say("Nothing is waiting for that confirmation.");
       const live = cmd === "/confirm-published";
-      return say(live ? "Recorded: the post is live." : "Recorded: the post is NOT live.", { day: transition({ ...day, finalized: false }, live ? "PUBLISHED" : "PUBLISH_FAILED", ctx.now, { reason: "confirmed by the founder" }), logs: [{ event: live ? "confirm_published" : "confirm_not_published", cut_sha: day.cut?.cut_sha, draft_episode_sha: day.draft?.episode_sha, reason: "founder confirmed after checking the Page" }] });
+      return say(live ? "Recorded: the post is live." : "Recorded: the post is NOT live.", { day: transition({ ...day, finalized: false, summary_sent: null }, live ? "PUBLISHED" : "PUBLISH_FAILED", ctx.now, { reason: "confirmed by the founder" }), logs: [{ event: live ? "confirm_published" : "confirm_not_published", cut_sha: day.cut?.cut_sha, draft_episode_sha: day.draft?.episode_sha, reason: "founder confirmed after checking the Page" }] });
     }
     case "/takedown": {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(args[0] ?? "")) return say("Usage: /takedown YYYY-MM-DD reason");

@@ -111,22 +111,26 @@ test("acc 5,6,7,8,10,11,12,15: a full mocked day with a restart before every tic
   } finally { await w.close(); }
 });
 
-test("acc 5: no decision by the cutoff -> EXPIRED, timeouts, no render, no poster call, notified, stories freed", async () => {
+test("acc 5: no decision all day -> EXPIRED at 23:59:59 and not before, timeouts, no render, no poster call, notified, stories freed", async () => {
   const w = await world();
   try {
     await until(w, "05:01"); w.finishPipeline(0);
     await until(w, "05:04");
     await w.decide(w.make(), 0, "a"); // one approved, the rest undecided
-    const reminders = [];
-    await until(w, "06:14", async () => { reminders.push(w.sent().filter((t) => t.startsWith("Reminder")).length); });
-    assert.equal(w.sent().filter((t) => t.startsWith("Reminder")).length, 2); // T-15 and T-5, once each despite restarts
-    assert.equal(w.day().phase, "AWAITING_APPROVAL");
-    await tickAt(w, "06:15");
+    const reminders = () => w.sent().filter((t) => t.startsWith("Reminder"));
+    // restart the gate at every step: 10 min steps through the day (reminders must still be sent once each)
+    for (let t = at("05:10"); t < at("23:59"); t += 10 * 60e3) { w.clock.now = t; await w.make().tick(); assert.equal(w.day().phase, "AWAITING_APPROVAL", new Date(t).toISOString()); }
+    assert.equal(reminders().length, 6); // 06:30 09:00 12:00 17:00 21:00 23:00
+    assert.equal(w.runner.started.filter((s) => s.kind === "render").length, 0);
+    await tickAt(w, "23:59:58");
+    assert.equal(w.day().phase, "AWAITING_APPROVAL", "one second before the end the approval window is still open");
+    assert.equal(reminders().length, 6);
+    await tickAt(w, "23:59:59");
     const d = w.day();
     assert.equal(d.phase, "EXPIRED");
     assert.deepEqual(d.stories.map((s) => s.status), ["APPROVED", "REJECTED_TIMEOUT", "REJECTED_TIMEOUT", "REJECTED_TIMEOUT"]);
-    await tickAt(w, "06:16");
-    assert.ok(w.sent().at(-1).startsWith("No publish today (timeout)"));
+    await tickAt(w, "23:59:59");
+    assert.ok(w.sent().some((t) => t.startsWith("No publish today (timeout)")));
     assert.equal(w.runner.started.filter((s) => s.kind === "render").length, 0);
     assert.equal(w.fp.calls.length, 0);
     assert.ok(states(w) && Object.values(states(w)).every((s) => s === "rejected")); // freed, not blocked
@@ -137,20 +141,25 @@ test("acc 5: no decision by the cutoff -> EXPIRED, timeouts, no render, no poste
     const log = readFileSync(approvalsPath(w.root, w.cfg.channel, D), "utf8");
     assert.equal(log.split("\n").filter((l) => l.includes('"event":"timeout"')).length, 3);
     assert.ok(log.includes('"event":"expired"'));
+    // summary goes out at the expiry, once
+    await tickAt(w, "23:59:59");
+    assert.equal(w.sent().filter((t) => t.startsWith(`SUMMARY ${D}`)).length, 0); // gate under test has no summary builder wired: see gate-daemon tests
   } finally { await w.close(); }
 });
 
-test("acc 11: restart after the cutoff -> EXPIRED; restart during the review window resumes", async () => {
+test("acc 11: restart after the end of day -> EXPIRED; a box that was down all day resumes the approval window if it is still open", async () => {
   const w = await world();
   try {
     await until(w, "05:01"); w.finishPipeline(0);
     await tickAt(w, "05:03");
     assert.equal(w.day().phase, "AWAITING_APPROVAL");
     const n = w.fk.sent.length;
-    await tickAt(w, "06:40"); // box was down from 05:03 to 06:40
+    await tickAt(w, "06:40"); // box was down from 05:03 to 06:40: the old 06:10 cutoff does not exist any more
+    assert.equal(w.day().phase, "AWAITING_APPROVAL");
+    assert.ok(w.fk.sent.length <= n + 1); // at most the one reminder
+    await tickAt(w, "23:59:59"); // down until midnight
     assert.equal(w.day().phase, "EXPIRED");
     assert.equal(w.runner.started.filter((s) => s.kind === "render").length, 0);
-    assert.ok(w.fk.sent.length <= n + 2); // the expiry notice, nothing else
   } finally { await w.close(); }
 });
 
@@ -203,7 +212,7 @@ test("acc 7: the cut or the video changed after approval -> render/publish refus
   }
 });
 
-test("acc 8: poster failure modes: unreachable never POSTs blind; lost response adopts the live post; /hold deletes; nothing publishes after 07:30", async () => {
+test("acc 8: poster failure modes: unreachable never POSTs blind; lost response adopts the live post; /hold deletes; nothing is auto-confirmed after the grace period", async () => {
   const w = await world();
   try {
     await until(w, "05:01"); w.finishPipeline(0); await tickAt(w, "05:03");
@@ -239,9 +248,9 @@ test("acc 8: poster failure modes: unreachable never POSTs blind; lost response 
     assert.equal(w2.day().phase, "SCHEDULED");
     w2.clock.set("07:00:05"); const g = w2.make(); await g.tick();
     await w2.text(g, "/hold"); assert.equal(w2.day().phase, "SCHEDULED"); assert.ok(w2.sent().at(-1).includes("Too late"));
-    // the poster never publishes it: the gate stops at 07:30, nothing auto-publishes, /retry is refused
+    // the poster never publishes it: the gate stops after the grace period (07:30), nothing auto-publishes, /retry is refused
     await until(w2, "07:31");
-    assert.equal(w2.day().phase, "PUBLISH_UNKNOWN"); assert.match(w2.day().reason, /hard stop/); // unconfirmed: the post may be live
+    assert.equal(w2.day().phase, "PUBLISH_UNKNOWN"); assert.match(w2.day().reason, /grace period/); // unconfirmed: the post may be live
     await w2.text(w2.make(), "/retry");
     assert.equal(w2.day().phase, "PUBLISH_UNKNOWN"); assert.ok(w2.sent().at(-1).includes("unconfirmed"));
     assert.equal(w2.fp.postCount, 1);

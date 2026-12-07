@@ -60,7 +60,7 @@ test("daemon: refuses to start on bad config/env, and a refused start leaves no 
   try {
     await assert.rejects(r.start({ cfg: { ...r.cfg, render: { ...r.cfg.render, measured: false } } }), /render\.measured is false/);
     const dry = await r.start({ cfg: { ...r.cfg, render: { ...r.cfg.render, measured: false } }, dryRunDay: true }); await dry.stop(); // allowed with --dry-run-day
-    await assert.rejects(r.start({ cfg: { ...r.cfg, render: { ...r.cfg.render, p95_min: 240 } } }), /review window/); // assertReviewWindow is called
+    await assert.rejects(r.start({ cfg: { ...r.cfg, schedule: { ...r.cfg.schedule, reminders: ["09:00", "06:30"] } } }), /ascending/); // assertSchedule is called
     await assert.rejects(r.start({ cfg: { ...r.cfg, poster: { ...r.cfg.poster, page_id: null } } }), /page_id/);
     await assert.rejects(r.start({ envOverride: { ...r.env, ANTHROPIC_API_KEY: "" } }), /missing ANTHROPIC_API_KEY/);
     await assert.rejects(r.start({ envOverride: { ...r.env, TELEGRAM_APPROVER_ID: "@founder" } }), /numeric/);
@@ -97,7 +97,7 @@ test("preflight failure: day SKIPPED_PREFLIGHT, Telegram says why, healthchecks 
 
 test("dry-run-day: full flow to the post time, the poster is never asked to upload or post, nothing is marked published", async () => {
   const hc = await fakeHc();
-  const r = await rig({ dry: true, hc });
+  const r = await rig({ dry: true, hc, uploadMin: 5 });
   const { w } = r;
   try {
     const d = await r.start();
@@ -120,9 +120,9 @@ test("dry-run-day: full flow to the post time, the poster is never asked to uplo
     await until(() => phase(w) === "SCHEDULED");
     await until(() => w.sent().some((t) => t.startsWith("DRY RUN, nothing is really scheduled")));
     const would = r.out.lines.map((l) => JSON.parse(l)).find((e) => e.evt === "dry_run_would_post");
-    assert.ok(would && would.platforms[0] === "facebook" && would.when === "2026-12-07T07:00:00+08:00" && would.caption.includes("Corrections: ryan@arqagents.com"));
-    w.clock.set("06:56"); await until(() => w.day().publish.recheck_at);
-    w.clock.set("07:00:40"); await until(() => phase(w) === "HELD");
+    assert.ok(would && would.platforms[0] === "facebook" && would.when === "2026-12-07T05:08:00+08:00" && would.caption.includes("Corrections: ryan@arqagents.com"));
+    await until(() => w.day().publish.recheck_at);
+    w.clock.set("05:08:40"); await until(() => phase(w) === "HELD");
     assert.match(w.day().reason, /^dry-run-day/);
     await until(() => w.day().finalized);
     assert.ok(w.sent().some((t) => t.startsWith(`DRY RUN COMPLETE for ${D}`)));
@@ -134,8 +134,8 @@ test("dry-run-day: full flow to the post time, the poster is never asked to uplo
     assert.ok(log.includes("dry-run-day: would schedule post"));
     assert.ok(Object.values(Object.fromEntries(w.ledger().map((x) => [x.id, x.state]))).filter((s) => s === "published").length === 0);
     assert.deepEqual(w.ledger().map((x) => x.state).sort(), ["blocked", "rejected", "rejected", "rejected"], "approved stories are freed, the human-rejected one stays blocked");
-    // 07:30 summary, once
-    w.clock.set("07:31"); await until(() => w.day().summary_sent);
+    // summary right at the terminal state (no fixed 07:30), once
+    await until(() => w.day().summary_sent);
     const sums = w.sent().filter((t) => t.startsWith(`SUMMARY ${D}`));
     assert.equal(sums.length, 1); assert.match(sums[0], /HELD.*3 approved.*API spend today/);
     // healthchecks: every check heard success, none failed

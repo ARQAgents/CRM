@@ -1,7 +1,7 @@
 import { readSpend, totalUsd } from "../spend.mjs";
 import { oneLine } from "./text.mjs";
 
-// The 07:30 line: what the day ended as, how many stories, what the API cost. Spend is read from the ledger the pipeline writes.
+// The end-of-day line: what the day ended as, how many stories, what the API cost. Spend is read from the ledger the pipeline writes.
 export function buildSummary(day, { spendPath, llm, dryRun = false }) {
   let spend;
   try {

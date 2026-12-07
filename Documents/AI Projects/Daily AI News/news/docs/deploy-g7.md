@@ -117,12 +117,14 @@ A second copy cannot run: the lock file `gate\.lock` holds the pid, and a manual
 
 ## 6. healthchecks.io
 
-Five checks, paste each ping URL into `.env`: `HC_URL_PREFLIGHT` (expected daily ~04:55), `HC_URL_DRAFT` (~05:05), `HC_URL_REQUEST` (~05:10), `HC_URL_PUBLISH` (~07:05), `HC_URL_ALIVE` (every 5 min). Set grace times to 30 minutes except ALIVE (10 minutes) and send email on failure.
+Five checks, paste each ping URL into `.env`: `HC_URL_PREFLIGHT` (expected daily ~04:55), `HC_URL_DRAFT` (~05:05), `HC_URL_REQUEST` (~05:10), `HC_URL_PUBLISH`, `HC_URL_ALIVE` (every 5 min). Set grace times to 30 minutes except PUBLISH and ALIVE, and send email on failure.
+
+**PUBLISH check (changed: there is no 07:00 slot).** The gate pings it when the post is really published (or "skip:expired" at 23:59:59 when nothing was approved, or /fail on a broken day), so the ping can come at any time from about 05:30 to about 01:00 the next night. Set the check to a **Cron schedule `0 7 * * *`, time zone Asia/Manila, grace time 18 hours** (it alerts at 01:00 if the day's ping has not arrived). A plain period works too: period 1 day, grace 18 hours. PREFLIGHT (04:55), DRAFT (~05:05), REQUEST (~05:10) and ALIVE are unchanged.
 A day that was skipped on purpose (`/skip`, expired, held, the dry run) sends a success ping whose text starts `skip:` (or `dry-run:`); a broken day sends `/fail`. If Telegram cannot deliver an alert the gate sends `/fail` on the ALIVE check, which emails you.
 
 ## 7. Dry-run day, then the real thing
 
-1. Dry-run day: the PM2 entry above, with `--dry-run-day`. Real Telegram, real pipeline, real render, real poster reads; nothing is uploaded or scheduled. At 04:55 the preflight runs; the cards arrive at about 05:05; approve, confirm the cut; the render runs; the day ends with "DRY RUN COMPLETE" at about 07:00. Check: `node bin/gate.mjs verify-log <date> --root D:/Server/news-gate` prints OK, and `D:\Server\news-gate\logs\*.jsonl`/PM2 log has a `dry_run_would_post` line with the caption.
+1. Dry-run day: the PM2 entry above, with `--dry-run-day`. Real Telegram, real pipeline, real render, real poster reads; nothing is uploaded or scheduled. At 04:55 the preflight runs; the cards arrive at about 05:05; approve, confirm the cut; the render runs; the day ends with "DRY RUN COMPLETE" right after the would-be post time (render done + 5 min). Check: `node bin/gate.mjs verify-log <date> --root D:/Server/news-gate` prints OK, and `D:\Server\news-gate\logs\*.jsonl`/PM2 log has a `dry_run_would_post` line with the caption.
 2. Hold drill against the real poster (the safety net after approval must be proven before the first real day). Needs `$PAGE` (the Page id) and ffmpeg:
    ```powershell
    ffmpeg -y -f lavfi -i color=c=black:s=640x360:d=2 -pix_fmt yuv420p D:\Server\news-gate\scratch\drill.mp4
@@ -138,7 +140,7 @@ A day that was skipped on purpose (`/skip`, expired, held, the dry run) sends a 
 
 ## 8. Deploys, rollback
 
-**Deploy window: never deploy between 04:50 and 07:30 PHT.** A restart inside the window can break the day. Outside it a restart is safe: state is on disk, the Telegram offset is saved after each handled update, a child already running is picked up by its pid.
+**Deploy window: do not deploy between 04:50 and the cards going out (about 05:45), nor while a render or publish is running.** Waiting for the approval is safe to restart (the window stays open until 23:59:59); the safest time is after the day's summary line. A restart at any other time is safe too: state is on disk, the Telegram offset is saved after each handled update, a child already running is picked up by its pid.
 
 ```powershell
 cd D:\Server\news-gate\app
@@ -154,8 +156,8 @@ Rollback = the same with the previous tag (`git checkout news-gate-v1`, `npm ci`
 
 ## 9. Daily glance, and what the founder does when it goes wrong
 
-- 07:30 Telegram line: `SUMMARY <date>: <outcome>... API spend today $x`.
-- Healthchecks dashboard green. A red ALIVE = the gate or Telegram polling is down: `pm2 logs news-gate`, then restart outside 04:50-07:30.
+- Telegram line the moment the day ends (published, expired at 23:59:59, skipped or failed): `SUMMARY <date>: <outcome>... API spend today $x`. There is no fixed 07:30 line any more.
+- Healthchecks dashboard green. A red ALIVE = the gate or Telegram polling is down: `pm2 logs news-gate`, then restart outside the deploy window above.
 - Wrong post live or a complaint: `docs/takedown-runbook.md`.
 - Hold a scheduled post: `/hold` in Telegram until 2 minutes before the post time.
 - Retention: the monthly purge only writes `logs\purge-YYYY-MM.jsonl` until `retention.apply` is turned on, see `docs/retention.md`.

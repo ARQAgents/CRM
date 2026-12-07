@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { manilaParts, manilaTime, buildSchedule, assertReviewWindow, isoManila } from "../src/gate/time.mjs";
+import { manilaParts, manilaTime, buildSchedule, assertSchedule, isoManila } from "../src/gate/time.mjs";
 import { decide } from "../src/gate/decide.mjs";
 import { newDay, transition, setStory, saveDay, loadDay, acquireLock, DAY_TRANSITIONS } from "../src/gate/state.mjs";
 import { loadGateCfg, D, at } from "./helpers/gate-cfg.mjs";
@@ -26,15 +26,15 @@ test("acc14: Manila math is identical when the machine zone is UTC or UTC+7", ()
   assert.equal(o.i, "2026-12-07T05:30:00+08:00");
 });
 
-test("schedule: cutoff is derived (06:15 at p95 30) and the review window is enforced", () => {
+test("schedule: no cutoff and no publish slot; approval is open until 23:59:59; the timeline is validated at startup", () => {
   const s = buildSchedule(D, cfg);
-  assert.equal(s.cutoff, at("06:15"));
-  assert.equal(s.renderStartNotAfter, at("06:25"));
-  assert.deepEqual(s.reminders.map((r) => r.at), [at("06:00"), at("06:10")]);
-  assert.ok(assertReviewWindow(cfg) >= 30);
-  const slow = { ...cfg, render: { ...cfg.render, p95_min: 50 }, editor: { enabled: true } };
-  assert.throws(() => assertReviewWindow(slow), /review window/);
-  assert.equal(buildSchedule(D, slow).cutoff, at("05:55")); // derived, nothing typed
+  assert.equal(s.expiresAt, at("23:59:59"));
+  assert.equal(s.cutoff, undefined); assert.equal(s.publishAt, undefined); assert.equal(s.hardStop, undefined);
+  assert.deepEqual(s.reminders.map((r) => r.at), ["06:30", "09:00", "12:00", "17:00", "21:00", "23:00"].map((h) => at(h)));
+  assert.doesNotThrow(() => assertSchedule(cfg));
+  assert.throws(() => assertSchedule({ ...cfg, schedule: { ...cfg.schedule, reminders: ["09:00", "06:30"] } }), /ascending/);
+  assert.throws(() => assertSchedule({ ...cfg, schedule: { ...cfg.schedule, run: "04:00" } }), /preflight < run/);
+  assert.throws(() => assertSchedule({ ...cfg, schedule: { ...cfg.schedule, reminders: ["25:00"] } }), /HH:MM/);
 });
 
 test("decide: no state -> create at 04:55, skip when missed past 05:30", () => {
@@ -61,14 +61,24 @@ test("decide: GATHERING alive/timeout/exit/no-episode/draft", () => {
   assert.equal(decide(g, at("05:10"), cfg, { draftReady: true }).do, "mark_drafted");
 });
 
-test("decide: approval phase cutoff, reminders, propose, red lapse", () => {
+test("decide: approval phase has no cutoff, reminders are PHT times, propose, red lapse", () => {
   const st = (status, extra = {}) => ({ sid6: "aaaaaa", status, ...extra });
   const d = { ...newDay({ date: D, channel: "arq-en", lang: "en" }), phase: "AWAITING_APPROVAL", stories: [st("APPROVED"), st("PENDING", { sid6: "bbbbbb" })] };
   assert.equal(decide(d, at("05:50"), cfg).do, "noop");
-  assert.deepEqual(decide(d, at("06:00"), cfg), { do: "remind", key: "T-15" });
-  assert.equal(decide({ ...d, reminders_sent: ["T-15"] }, at("06:05"), cfg).do, "noop");
-  assert.equal(decide({ ...d, reminders_sent: ["T-15"] }, at("06:10"), cfg).key, "T-5");
-  assert.equal(decide(d, at("06:15"), cfg).do, "expire");
+  const d0 = { ...d, tg: { request_sent_at: at("05:03") } };
+  assert.equal(decide(d0, at("06:15"), cfg).do, "noop"); // the old 06:15 cutoff is gone
+  assert.deepEqual(decide(d0, at("06:30"), cfg), { do: "remind", key: "R-06:30", keys: ["R-06:30"] });
+  assert.equal(decide({ ...d0, reminders_sent: ["R-06:30"] }, at("08:59"), cfg).do, "noop");
+  assert.equal(decide({ ...d0, reminders_sent: ["R-06:30"] }, at("09:00"), cfg).key, "R-09:00");
+  assert.deepEqual(decide(d0, at("13:00"), cfg), { do: "remind", key: "R-12:00", keys: ["R-06:30", "R-09:00", "R-12:00"] }); // gate was down: one message, all marked
+  assert.equal(decide({ ...d0, tg: { request_sent_at: at("10:00") } }, at("10:05"), cfg).do, "noop"); // reminders before the cards went out never fire
+  assert.equal(decide(d0, at("23:00"), cfg).do, "remind");
+  assert.equal(decide({ ...d0, reminders_sent: ["R-06:30", "R-09:00", "R-12:00", "R-17:00", "R-21:00", "R-23:00"] }, at("23:59:58"), cfg).do, "noop");
+  assert.equal(decide(d0, at("23:59:58"), cfg).do, "remind"); // still open
+  assert.equal(decide(d0, at("23:59:59"), cfg).do, "expire");
+  assert.equal(decide({ ...d0, phase: "DRAFTED" }, at("23:59:59"), cfg).do, "expire");
+  assert.equal(decide({ ...d0, phase: "CUT_PROPOSED", cut: { msg_id: 5 } }, at("23:59:58"), cfg).do, "remind");
+  assert.equal(decide({ ...d0, phase: "CUT_PROPOSED", cut: { msg_id: 5 } }, at("23:59:59"), cfg).do, "expire");
   assert.equal(decide({ ...d, stories: [st("APPROVED"), st("REJECTED", { sid6: "bbbbbb" })] }, at("05:50"), cfg).do, "propose_cut");
   const red = { ...d, stories: [st("RED_CONFIRM_WAIT", { red_wait: { wait_until: at("05:50") } })] };
   assert.equal(decide(red, at("05:49"), cfg).do, "noop");
@@ -78,25 +88,33 @@ test("decide: approval phase cutoff, reminders, propose, red lapse", () => {
 test("decide: render and publish phases", () => {
   const base = { ...newDay({ date: D, channel: "arq-en", lang: "en" }) };
   const R = (render, phase = "RENDERING") => ({ ...base, phase, render });
-  assert.equal(decide({ ...base, phase: "CUT_APPROVED" }, at("06:25"), cfg).do, "start_render");
-  assert.equal(decide({ ...base, phase: "CUT_APPROVED" }, at("06:26"), cfg).to, "RENDER_FAILED");
-  assert.equal(decide(R({ restarts: 0 }), at("06:10"), cfg, { renderAlive: true }).do, "noop");
-  assert.equal(decide(R({ restarts: 0 }), at("06:56"), cfg, { renderAlive: true }).do, "kill_render");
-  assert.equal(decide(R({ restarts: 0 }), at("06:10"), cfg, { renderAlive: false }).do, "restart_render");
-  assert.equal(decide(R({ restarts: 1 }), at("06:10"), cfg, { renderAlive: false }).to, "RENDER_FAILED");
-  assert.equal(decide(R({ restarts: 0 }), at("06:30"), cfg, { renderAlive: false }).to, "RENDER_FAILED");
+  for (const t of ["05:10", "09:30", "23:58"]) assert.equal(decide({ ...base, phase: "CUT_APPROVED" }, at(t), cfg).do, "start_render", t); // render starts at once, whenever the approval came
+  assert.equal(decide({ ...base, phase: "CUT_APPROVED" }, at("05:10"), cfg, { otherRendering: true }).do, "noop"); // one render at a time
+  const started = { restarts: 0, started_at: at("09:30") };
+  assert.equal(decide(R(started), at("10:09"), cfg, { renderAlive: true }).do, "noop");
+  assert.equal(decide(R(started), at("10:11"), cfg, { renderAlive: true }).do, "kill_render"); // p95 30 + safety 10 from the render start
+  assert.equal(decide(R(started), at("23:59:59", D), cfg, { renderAlive: true }).do, "kill_render");
+  assert.equal(decide(R(started), at("09:40"), cfg, { renderAlive: false }).do, "restart_render");
+  assert.equal(decide(R({ ...started, restarts: 1 }), at("09:40"), cfg, { renderAlive: false }).to, "RENDER_FAILED");
+  assert.equal(decide(R(started), at("15:00"), cfg, { renderAlive: false }).do, "restart_render"); // no clock deadline on the retry either
   assert.equal(decide(R({ exit: 0, mp4_sha: "x" }), at("06:30"), cfg).do, "mark_rendered");
   assert.equal(decide(R({ exit: 1 }), at("06:30"), cfg).to, "RENDER_FAILED");
   assert.equal(decide(R({ exit: 0 }), at("06:30"), cfg, { mp4Exists: true }).do, "finish_render");
-  assert.equal(decide({ ...base, phase: "RENDERED" }, at("06:40"), cfg).do, "schedule_publish");
-  assert.equal(decide({ ...base, phase: "RENDERED" }, at("06:59:40"), cfg).to, "PUBLISH_FAILED");
-  const S = { ...base, phase: "SCHEDULED", publish: { when_ms: at("07:00"), recheck_at: null } };
-  assert.equal(decide(S, at("06:54"), cfg).do, "noop");
-  assert.equal(decide(S, at("06:55"), cfg).do, "recheck_post");
+  for (const t of ["05:40", "06:59:40", "10:00"]) assert.equal(decide({ ...base, phase: "RENDERED" }, at(t), cfg).do, "schedule_publish", t);
+  const RD = (publish) => ({ ...base, phase: "RENDERED", publish });
+  assert.equal(decide(RD({ when_ms: at("10:05") }), at("10:34"), cfg).do, "schedule_publish");
+  assert.equal(decide(RD({ when_ms: at("10:05") }), at("10:36"), cfg).to, "PUBLISH_FAILED"); // poster unreachable for longer than the grace
+  assert.equal(decide(RD({ retry_when: at("10:05") }), at("10:04:40"), cfg).to, "PUBLISH_FAILED");
+  // the post time is whenever it was scheduled for (here 10:05), the re-check is relative to it
+  const S = { ...base, phase: "SCHEDULED", publish: { when_ms: at("10:05"), recheck_at: null } };
+  assert.equal(decide(S, at("09:59"), cfg).do, "noop");
+  assert.equal(decide(S, at("10:00"), cfg).do, "recheck_post");
+  assert.equal(decide({ ...S, publish: { when_ms: at("23:59:30") } }, at("23:55"), cfg).do, "recheck_post");
+  assert.equal(decide(S, at("10:05:05"), cfg).do, "recheck_skipped");
   const S2 = { ...S, publish: { ...S.publish, recheck_at: 1 } };
-  assert.equal(decide(S2, at("06:59"), cfg).do, "noop");
-  assert.equal(decide(S2, at("07:00:05"), cfg).do, "poll_post");
-  assert.equal(decide({ ...S2, publish: { ...S2.publish, last_poll_at: at("07:00:05") } }, at("07:00:20"), cfg).do, "noop");
+  assert.equal(decide(S2, at("10:04"), cfg).do, "noop");
+  assert.equal(decide(S2, at("10:05:05"), cfg).do, "poll_post");
+  assert.equal(decide({ ...S2, publish: { ...S2.publish, last_poll_at: at("10:05:05") } }, at("10:05:20"), cfg).do, "noop");
 });
 
 test("decide: terminal days finalize once", () => {

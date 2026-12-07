@@ -24,7 +24,7 @@ const OUTAGE_ALERT_EVERY = 5 * MIN;
 // Every side effect follows intent -> effect -> result: the intent is saved first and checked externally after a restart.
 // Every phase change writes a line in the approver log. deps: {cfg, root, outRoot, dataDir, approverId, tg, poster, runner, preflight, clock, templates, log}
 // optional: dryRun (poster is a no-publish client; the day ends HELD and nothing is marked published), onPhase(day, prevPhase) (healthcheck pings),
-// alertFallback(text) (an alert Telegram could not deliver), summary(day) -> text (the 07:30 line).
+// alertFallback(text) (an alert Telegram could not deliver), summary(day) -> text (the end-of-day line, sent once when the day reaches a terminal state).
 export function createGate(deps) {
   const { cfg, root, outRoot, dataDir, approverId, tg, poster, runner, preflight, clock, templates, log = () => {}, dryRun = false, onPhase = null, alertFallback = null, summary = null } = deps;
   const chatId = Number(approverId);
@@ -103,6 +103,10 @@ export function createGate(deps) {
       f.draftReady = existsSync(join(P.out(day.date), "episode.json")) && existsSync(join(P.out(day.date), "episode.meta.json")) && hasEpisodeRows(readLedger(ledgerPath), day.date);
     }
     if (day.phase === "RENDERING") { track("render"); f.mp4Exists = existsSync(P.mp4(day.date)); }
+    if (day.phase === "CUT_APPROVED") { // one render at a time: a neighbouring day (approved late, rendering across midnight) keeps the machine until it is done
+      const t = manilaDate(clock());
+      f.otherRendering = [addDays(t, -1), t].some((d) => d !== day.date && loadDay(P.day(d))?.phase === "RENDERING");
+    }
     return { day, f };
   }
 
@@ -177,8 +181,9 @@ export function createGate(deps) {
       case "send_cards": return sendCards(day, to);
       case "remind": {
         const left = day.stories.filter((s) => s.status === "PENDING" || s.status === "RED_CONFIRM_WAIT").length;
-        await say(day.phase === "CUT_PROPOSED" ? `Reminder: confirm or cancel the cut before ${pht(buildSchedule(date, cfg).cutoff)}. No tap = no post.` : `Reminder: ${left} stor${left === 1 ? "y" : "ies"} undecided. Cutoff ${pht(buildSchedule(date, cfg).cutoff)}. No decision = no post.`);
-        save({ ...day, reminders_sent: [...day.reminders_sent, a.key] });
+        const until = pht(buildSchedule(date, cfg).expiresAt);
+        await say(day.phase === "CUT_PROPOSED" ? `Reminder: confirm or cancel the cut before ${until}. No tap = no post.` : `Reminder: ${left} stor${left === 1 ? "y" : "ies"} undecided. Open until ${until}. No decision = no post.`);
+        save({ ...day, reminders_sent: [...day.reminders_sent, ...(a.keys ?? [a.key])] });
         return true;
       }
       case "red_wait_lapse": {
@@ -202,8 +207,8 @@ export function createGate(deps) {
       case "recheck_post": return recheckPost(day, to);
       case "recheck_skipped": {
         save({ ...day, publish: { ...day.publish, recheck_at: now, recheck_skipped: true } });
-        audit(date, { event: "state", reason: "06:55 re-check skipped (the gate was not running in that window)" }, true);
-        await alert(`the 06:55 re-check of the scheduled post was skipped (the gate was not running then). Check the post on the Facebook Page or in the poster.`);
+        audit(date, { event: "state", reason: "pre-publish re-check skipped (the gate was not running in that window)" }, true);
+        await alert(`the pre-publish re-check of the scheduled post was skipped (the gate was not running then). Check the post on the Facebook Page or in the poster.`);
         return true;
       }
       case "poll_post": return pollPost(day, to);
@@ -298,7 +303,7 @@ export function createGate(deps) {
       view = { cutSha: h.cutSha, caption: readFileSync(join(P.cut(day.date), "caption.txt"), "utf8"), sources: readFileSync(join(P.cut(day.date), "sources.txt"), "utf8"), words: day.cut.words, lang: day.lang };
     }
     const sched = buildSchedule(day.date, cfg);
-    const r = await say(cutMessage({ date: day.date, approved, rejected, cut: view, minApproved: cfg.min_approved, cutoff: sched.cutoff }), { markup: keyboardC(view, day.cut.nonce, approved.length, cfg.min_approved) });
+    const r = await say(cutMessage({ date: day.date, approved, rejected, cut: view, minApproved: cfg.min_approved, expiresAt: sched.expiresAt }), { markup: keyboardC(view, day.cut.nonce, approved.length, cfg.min_approved) });
     save({ ...day, cut: { ...day.cut, msg_id: r.last } });
     return true;
   }
@@ -319,7 +324,7 @@ export function createGate(deps) {
   }
 
   async function schedulePublish(day, to) {
-    const date = day.date, sched = buildSchedule(date, cfg);
+    const date = day.date;
     const refuse = async (reason, event = "hash mismatch") => { to(day, "PUBLISH_FAILED", { reason }); audit(date, { event: "publish_failed", reason: event, cut_sha: day.cut.cut_sha }, true); await alert(`refusing to publish: ${reason}`); return true; };
     const h = hashCutDir(P.cut(date));
     if (h.cutSha !== day.cut.cut_sha || sha256(readFileSync(P.mp4(date))) !== day.render.mp4_sha) return refuse("cut or video changed after approval; refusing to publish");
@@ -327,11 +332,17 @@ export function createGate(deps) {
     const cs = captionSha(caption);
     if (cs !== day.cut.caption_sha) return refuse("caption differs from the approved caption", "caption mismatch");
     try { assertCutMatchesApprovals(day, draftOf(day)); } catch (e) { return refuse(e.message, "approval mismatch"); }
-    const whenMs = day.publish?.retry_when ?? sched.publishAt;
+    // Post time = now (render is done) + the upload allowance: a ready video is never held back. A time saved by an earlier attempt is
+    // kept while still in the future; if it already passed, a post made for it (restart after the intent was saved) is adopted, never duplicated.
+    const now0 = clock(), saved = day.publish?.when_ms ?? null;
+    let whenMs = day.publish?.retry_when ?? (saved != null && saved > now0 + 60e3 ? saved : now0 + cfg.render.upload_min * MIN);
+    let orphan = null;
+    if (!day.publish?.retry_when && saved != null && saved !== whenMs && !day.publish?.post_id) orphan = await poster.findLive({ whenMs: saved, captionSha: cs });
+    if (orphan) whenMs = saved;
     let d = save({ ...day, publish: { ...day.publish, intent_at: day.publish?.intent_at ?? clock(), when_ms: whenMs, caption_sha: cs, upload_file: day.publish?.upload_file ?? null, post_id: null, recheck_at: null, last_poll_at: null, last_error: null } });
     try {
       if (!d.publish.upload_file) { const file = await poster.upload(P.mp4(date), `arq-daily-ai-news-${date}.mp4`); d = save({ ...d, publish: { ...d.publish, upload_file: file } }); }
-      const live = await poster.findLive({ whenMs, captionSha: cs }); // unreachable here throws: we never POST blind
+      const live = orphan ?? await poster.findLive({ whenMs, captionSha: cs }); // unreachable here throws: we never POST blind
       const post = live ?? await poster.createPost({ caption, file: d.publish.upload_file, page: cfg.poster.page_id, when: isoManila(whenMs) });
       d = { ...d, publish: { ...d.publish, post_id: post.id, adopted: !!live } };
     } catch (e) { save({ ...d, publish: { ...d.publish, last_error: redactErr(e.message) } }); log({ evt: "schedule_failed", msg: redactErr(e.message) }); throw e; } // the caller counts repeats and alerts
@@ -355,9 +366,9 @@ export function createGate(deps) {
     try { post = await poster.getPost(day.publish.post_id); } catch (e) { log({ evt: "recheck_unreachable", msg: redactErr(e.message) }); return false; }
     const pub = day.publish;
     if (!post) {
-      audit(day.date, { event: "publish_failed", reason: "06:55 re-check: the scheduled post is gone", cut_sha: day.cut.cut_sha }, true);
-      to(day, "PUBLISH_FAILED", { reason: "06:55 re-check: the scheduled post is gone" });
-      await alert("06:55 re-check: the scheduled post is gone from the poster. Nothing will be posted unless you /retry.");
+      audit(day.date, { event: "publish_failed", reason: "pre-publish re-check: the scheduled post is gone", cut_sha: day.cut.cut_sha }, true);
+      to(day, "PUBLISH_FAILED", { reason: "pre-publish re-check: the scheduled post is gone" });
+      await alert("pre-publish re-check: the scheduled post is gone from the poster. Nothing will be posted unless you /retry.");
       return true;
     }
     const mismatch = [];
@@ -366,19 +377,18 @@ export function createGate(deps) {
     if (post.when != null && Date.parse(post.when) !== pub.when_ms) mismatch.push("time");
     if (mismatch.length) {
       const r = await cancelPost(day);
-      audit(day.date, { event: "publish_failed", reason: `06:55 re-check: ${mismatch.join(", ")} differs from the approved post`, cut_sha: day.cut.cut_sha }, true);
-      to(day, "PUBLISH_FAILED", { reason: `06:55 re-check mismatch (${mismatch.join(", ")}): post ${r.state === "gone" ? "deleted" : "NOT deleted"}` });
-      await alert(r.state === "gone" ? `06:55 re-check: ${mismatch.join(", ")} of the scheduled post differs from the approved one. The post was deleted.` : `06:55 re-check: ${mismatch.join(", ")} of the scheduled post differs from the approved one and it could NOT be deleted. Delete it in the poster dashboard NOW.`);
+      audit(day.date, { event: "publish_failed", reason: `pre-publish re-check: ${mismatch.join(", ")} differs from the approved post`, cut_sha: day.cut.cut_sha }, true);
+      to(day, "PUBLISH_FAILED", { reason: `pre-publish re-check mismatch (${mismatch.join(", ")}): post ${r.state === "gone" ? "deleted" : "NOT deleted"}` });
+      await alert(r.state === "gone" ? `pre-publish re-check: ${mismatch.join(", ")} of the scheduled post differs from the approved one. The post was deleted.` : `pre-publish re-check: ${mismatch.join(", ")} of the scheduled post differs from the approved one and it could NOT be deleted. Delete it in the poster dashboard NOW.`);
       return true;
     }
     const unverified = [post.caption == null && "caption", post.media?.file == null && "media", post.when == null && "time", post.status !== "scheduled" && `status "${post.status}"`].filter(Boolean);
-    if (unverified.length) await alert(`06:55 re-check could not verify ${unverified.join(", ")} of the scheduled post (the poster did not return them). The post was KEPT. Check it by hand.`);
+    if (unverified.length) await alert(`pre-publish re-check could not verify ${unverified.join(", ")} of the scheduled post (the poster did not return them). The post was KEPT. Check it by hand.`);
     save({ ...day, publish: { ...pub, recheck_at: clock() } });
     return true;
   }
 
   async function pollPost(day, to) {
-    const sched = buildSchedule(day.date, cfg);
     if (dryRun) { // nothing was posted and nothing will be: close the day without a `published` line in the approver log
       audit(day.date, { event: "state", reason: `dry-run-day: would have published at ${pht(day.publish.when_ms)}; nothing was posted`, cut_sha: day.cut.cut_sha }, true);
       to(day, "HELD", { reason: "dry-run-day: nothing was posted" });
@@ -398,9 +408,9 @@ export function createGate(deps) {
       return true;
     }
     if (post && ["failed", "missed"].includes(post.status)) { audit(day.date, { event: "publish_failed", reason: `poster status ${post.status}`, cut_sha: day.cut.cut_sha }, true); to(d, "PUBLISH_FAILED", { reason: `poster reports ${post.status}`, publish: { ...d.publish, result: post.results ?? null } }); return true; }
-    // "partial", or nothing confirmed by the hard stop: the post may be live, so it must never be auto-retried
-    if (post?.status === "partial" || now > sched.hardStop) {
-      const reason = post?.status === "partial" ? "poster reports partial" : err ? `poster unreachable at the hard stop: ${redactErr(err.message)}` : "not confirmed by the hard stop";
+    // "partial", or nothing confirmed after the grace period: the post may be live, so it must never be auto-retried
+    if (post?.status === "partial" || now > day.publish.when_ms + cfg.schedule.publish_grace_min * MIN) {
+      const reason = post?.status === "partial" ? "poster reports partial" : err ? `poster unreachable after the grace period: ${redactErr(err.message)}` : "not confirmed within the grace period";
       audit(day.date, { event: "publish_failed", reason: `unconfirmed: ${reason}`, cut_sha: day.cut.cut_sha }, true);
       to(d, "PUBLISH_UNKNOWN", { reason, publish: { ...d.publish, result: post?.results ?? null } });
       return true;
@@ -433,7 +443,7 @@ export function createGate(deps) {
       PUBLISHED: `PUBLISHED ${day.date}. Post ${day.publish?.post_id}${day.publish?.result ? ` ${redactErr(JSON.stringify(day.publish.result), 300)}` : ""}`,
       EXPIRED: invalid ? `No publish today${why}. Nothing was posted.` : `No publish today (timeout)${why}. Nothing was posted.`, SKIPPED_BY_FOUNDER: "Today is skipped. Nothing was posted.",
       SKIPPED_PREFLIGHT: `No publish today: ${day.reason}`, SKIPPED_PIPELINE: `No publish today: pipeline ${day.reason ?? "failed"}`, SKIPPED_MISSED_START: `No publish today: gate did not start by ${cfg.schedule.start_not_after} (${day.reason}).`,
-      RENDER_FAILED: `No publish today: render failed${why}.`, PUBLISH_FAILED: `PUBLISH FAILED${why}. /retry works until ${cfg.schedule.hard_stop}.`, HELD: dryRun && String(day.reason).startsWith("dry-run") ? `DRY RUN COMPLETE for ${day.date}. Everything ran, nothing was posted, the approved stories are free again.` : "Held. The scheduled post was cancelled.", TAKEN_DOWN: "Day marked TAKEN_DOWN.",
+      RENDER_FAILED: `No publish today: render failed${why}.`, PUBLISH_FAILED: `PUBLISH FAILED${why}. /retry works for ${cfg.schedule.publish_grace_min} min after the scheduled time.`, HELD: dryRun && String(day.reason).startsWith("dry-run") ? `DRY RUN COMPLETE for ${day.date}. Everything ran, nothing was posted, the approved stories are free again.` : "Held. The scheduled post was cancelled.", TAKEN_DOWN: "Day marked TAKEN_DOWN.",
       PUBLISH_UNKNOWN: `PUBLISH STATUS UNKNOWN${why}. The post MAY BE LIVE. Check the Facebook Page now, then send /confirm-published or /confirm-not-published. /retry is refused until you do.`,
     }[day.phase] ?? day.phase;
     await say(`${msg}${head}`);
@@ -441,11 +451,12 @@ export function createGate(deps) {
     return true;
   }
 
-  // The 07:30 line: outcome and spend, once per day, only for a closed day.
+  // The end-of-day line: outcome and spend, once per day, sent as soon as the day is closed and announced (publish, expiry, skip...).
+  // A /retry or /confirm-* reopens the day and clears summary_sent, so the final outcome gets its own line.
   async function summarize(date) {
     if (!summary) return;
     const day = loadDay(P.day(date));
-    if (!day || day.corrupt || day.summary_sent || !isTerminal(day) || !day.finalized || clock() < buildSchedule(date, cfg).hardStop) return;
+    if (!day || day.corrupt || day.summary_sent || !isTerminal(day) || !day.finalized) return;
     const line = oneLine(summary(day), 600);
     log({ evt: "summary", date, line });
     await quiet(() => say(line), "summary");
@@ -453,6 +464,24 @@ export function createGate(deps) {
   }
 
   // ---------- Telegram updates ----------
+  // Which day an update is about. A day approved late can still be rendering or scheduled after midnight, next to the new day.
+  // A tap is matched to the day that owns the message; a red-confirmation text to the day waiting for it; commands go to yesterday
+  // while it is still in flight (that is the post about to go out), otherwise to today (or yesterday if today has not started).
+  const IN_FLIGHT = ["CUT_APPROVED", "RENDERING", "RENDERED", "SCHEDULED"];
+  function pickDay(ev, today) {
+    const t = loadDay(P.day(today)), y = loadDay(P.day(addDays(today, -1)));
+    const live = (d) => d && !d.corrupt ? d : null;
+    if (ev.kind === "callback") {
+      const owns = (d) => d && !d.corrupt && (d.cut?.msg_id === ev.messageId || d.stories?.some((s) => s.card_msg_ids?.b === ev.messageId));
+      if (owns(t)) return t;
+      if (owns(y)) return y;
+    } else if (!ev.text.trim().startsWith("/")) {
+      const waits = (d) => d && !d.corrupt && d.stories?.some((s) => s.status === "RED_CONFIRM_WAIT");
+      if (waits(y) && !waits(t)) return y;
+    } else if (live(y) && IN_FLIGHT.includes(y.phase) && !/^\/(pending|skip)\b/i.test(ev.text.trim())) return y;
+    return t ?? (live(y) && !isTerminal(y) ? y : null);
+  }
+
   const onUpdate = (update) => queue(async () => {
     const a = authorize(update, approverId);
     if (!a) return;
@@ -461,7 +490,7 @@ export function createGate(deps) {
     lastName = ev.from.first_name ?? lastName;
     const now = clock();
     const today = manilaDate(now);
-    let day = loadDay(P.day(today)) ?? (() => { const y = loadDay(P.day(addDays(today, -1))); return y && !y.corrupt && !isTerminal(y) ? y : null; })();
+    let day = pickDay(ev, today);
     if (day?.corrupt) { await quiet(() => say("The state file for today is corrupt. The gate does nothing until it is fixed."), "corrupt notice"); return; }
     const date = day?.date ?? today;
     const ctx = { now, sched: buildSchedule(date, cfg), cfg };

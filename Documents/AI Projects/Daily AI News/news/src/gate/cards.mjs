@@ -94,14 +94,14 @@ export function droppedDigest(meta) {
 }
 
 // Message C. cut = {cutSha, caption, sources, words, lang}. rejected = [{sid6, headline, why: "rejected"|"timeout"}].
-export function cutMessage({ date, approved, rejected, cut, minApproved, cutoff }) {
-  const L = [`CUT FOR ${date}`, `Approved ${approved.length} of ${approved.length + rejected.length}. Cut must be confirmed by ${pht(cutoff)} or the day expires.`];
+export function cutMessage({ date, approved, rejected, cut, minApproved, expiresAt }) {
+  const L = [`CUT FOR ${date}`, `Approved ${approved.length} of ${approved.length + rejected.length}. Confirm the cut before ${pht(expiresAt)} or the day expires.`];
   for (const r of rejected) L.push(`  not included: ${r.sid6} ${oneLine(r.headline, 100)} (${r.why})`);
   if (approved.length < minApproved) {
     L.push("", `Only ${approved.length} approved: the day will be skipped (need ${minApproved}). Undo a decision above to change this.`);
     return L.join("\n");
   }
-  L.push("", `Language: ${cut.lang} | Estimated duration: ${durationText(cut.words)} | ${cut.words} spoken words`, `Cut id: ${cut.cutSha.slice(0, 6)}`, "", "CAPTION (exactly as it will be posted):", clean(cut.caption).trimEnd(), "", "SOURCES:", clean(cut.sources).trimEnd(), "", "Approving renders the video and schedules it for 07:00. Nothing posts without this tap.");
+  L.push("", `Language: ${cut.lang} | Estimated duration: ${durationText(cut.words)} | ${cut.words} spoken words`, `Cut id: ${cut.cutSha.slice(0, 6)}`, "", "CAPTION (exactly as it will be posted):", clean(cut.caption).trimEnd(), "", "SOURCES:", clean(cut.sources).trimEnd(), "", "Approving starts the render now; the post goes out as soon as the video is ready. Nothing posts without this tap.");
   return L.join("\n");
 }
 export function keyboardC(cut, nonce, approvedCount, minApproved) {
@@ -110,10 +110,10 @@ export function keyboardC(cut, nonce, approvedCount, minApproved) {
 }
 
 export function statusText(day, sched) {
-  const L = [`STATUS ${day.date} [${day.channel}] phase: ${day.phase}`, `cutoff ${pht(sched.cutoff)} | publish ${pht(sched.publishAt)}`];
+  const L = [`STATUS ${day.date} [${day.channel}] phase: ${day.phase}`, `approval open until ${pht(sched.expiresAt)}${day.publish?.when_ms ? ` | post scheduled ${pht(day.publish.when_ms)}` : ""}`];
   for (const [i, s] of day.stories.entries()) L.push(`  ${i + 1}. ${s.sid6} ${s.status}`);
   if (day.publish?.post_id) L.push(`poster post: ${day.publish.post_id}`);
   return L.join("\n");
 }
 
-export const HELP = ["/status  today's state", "/pending  resend undecided cards (old buttons stop working)", "/hold  cancel the scheduled post (until 07:00)", "/skip  skip today", "/retry  retry a failed publish (before 07:30)", "/confirm-published | /confirm-not-published  resolve an unconfirmed publish after checking the Page", "/takedown <YYYY-MM-DD> [reason]  record a removal", "/help"].join("\n");
+export const HELP = ["/status  today's state", "/pending  resend undecided cards (old buttons stop working)", "/hold  cancel the scheduled post (until 2 min before it goes out)", "/skip  skip today", "/retry  retry a failed publish (within 30 min of its scheduled time)", "/confirm-published | /confirm-not-published  resolve an unconfirmed publish after checking the Page", "/takedown <YYYY-MM-DD> [reason]  record a removal", "/help"].join("\n");
