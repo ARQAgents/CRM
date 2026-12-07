@@ -14,15 +14,16 @@ const phonemizer = front === "old"
   : (await import(new URL("taglish.mjs", ttsDir))).taglishToPhonemes;
 const phonemize = (t) => phonemizer(t, { vowels });
 const voicesDir = fileURLToPath(new URL("node_modules/kokoro-js/voices/", ttsDir));
-copyFileSync(binAbs, voicesDir + "arq_eval.bin"); // kokoro-js reads <pkg>/voices/<name>.bin
+const vname = `arq_eval_${process.pid}`;   // unique per process: several renders can run in parallel
+copyFileSync(binAbs, voicesDir + vname + ".bin"); // kokoro-js reads <pkg>/voices/<name>.bin
 mkdirSync(outAbs, { recursive: true });
 try {
   const tts = await loadModel();
   tts._validate_voice = (v) => v.at(0); // English path (tts.generate) otherwise rejects the custom voice name
   for (const it of JSON.parse(readFileSync(linesAbs, "utf8"))) {
     const wav = `${outAbs}/${it.id}.wav`;
-    await synthesize(it.text, wav, { voice: "arq_eval", lang: it.lang, phonemize });
+    await synthesize(it.text, wav, { voice: vname, lang: it.lang, phonemize });
     for (const f of [".captions.json"]) unlinkSync(wav.replace(/\.wav$/, f));
     console.log("rendered", it.id);
   }
-} finally { unlinkSync(voicesDir + "arq_eval.bin"); }
+} finally { unlinkSync(voicesDir + vname + ".bin"); }

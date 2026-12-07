@@ -77,6 +77,7 @@ export function tagalogG2P(word, { capitalized = false } = {}) {
     if (k === 0) return 0;
     const gap = n - nuclei[k - 1] - 1;
     if (gap <= 1) return n - gap;
+    if (n - 2 === 2 && /^(mag|nag|pag)/.test(w)) return n - 1;   // mag-luto, pag-lipat: the g closes the prefix, it is not a gl cluster
     return CLUSTER.test((u[n - 2].c ?? "") + (u[n - 1].c ?? "")) ? n - 2 : n - 1;
   });
   const stressed = cls === "final" ? nuclei.length - 1 : nuclei.length - 2;

@@ -26,9 +26,9 @@ test("routing: Tagalog by default; english-in-taglish words, acronyms and digits
   assert.equal(await P("bulaklak"), "buˈlaklak");
 });
 
-test("default variant (A/B winner): stressed vowel lengthened, no glottal stops", async () => {
+test("default variant lp: length only on open non-final stressed vowels; glottal kept only between identical vowels", async () => {
   assert.equal(await P("Nawala ang aking payong sa jeep kahapon.", undefined), "nawaˈla aŋ ˈakiŋ ˈpajoŋ sa dʒip kaˈhapon.");
-  assert.equal(await taglishToPhonemes("umuulan tuwing hapon"), "umuuˈlaːn tuˈwiːŋ ˈhaːpon");
+  assert.equal(await taglishToPhonemes("umuulan tuwing hapon"), "umuʔuˈlan tuˈwiŋ ˈhaːpon");
 });
 
 test("mga / ng / ang / nang are fixed", async () => {

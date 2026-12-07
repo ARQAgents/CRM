@@ -12,14 +12,31 @@ const DOTTED_ACRONYM = /^(?:\p{L}\.){2,}$/u;
 const TOKEN = /(?:\p{L}\.){2,}|[\p{L}\p{N}][\p{L}\p{N}'’-]*[\p{L}\p{N}]|[\p{L}\p{N}]|[,.;:!?—…"«»“”]+/gu;
 
 /** Stressed-vowel variants for the A/B (applied to every Tagalog-rule/lexicon word): plain = Mayumi's reference IPA. */
-export const VOWEL_VARIANTS = ["plain", "long", "open", "long-noglottal"];
-// Winner of the Whisper-CER A/B on held-out lines (see voice-dataset/training/tl_eval_cer.py): stressed vowel lengthened, no glottal stops.
-export const DEFAULT_VOWELS = "long-noglottal";
+export const VOWEL_VARIANTS = ["plain", "long", "open", "long-noglottal", "lp"];
+// Phase 2 A/B (Whisper CER, 80 lines, PyTorch render): lp 0.085 < plain 0.095 ~ long-noglottal 0.091 < +cl/nj tweaks 0.100 (worse). lp = length only on the stressed vowel of an open non-final syllable.
+export const DEFAULT_VOWELS = "lp";
+// Optional experiment tweaks, appended to the variant name: "long-noglottal+nj+A". Applied to Tagalog words only.
+const GLUE = ""; // marks "no space after this word"
+const PROCLITICS = new Set(["ang", "ng", "nang", "sa", "mga", "o", "si", "ni", "kay", "sina", "nina"]);
+const TWEAKS = {
+  cl: (p) => p,                                           // handled in taglishToPhonemes: no space after proclitics
+  nj: (p) => p.replace(/ɲ/g, "nj"),                       // kumpanya: ɲ -> nj
+  A: (p) => p.replace(/a(?![ɪʊ])/g, "ɑ"),                // open back a
+  R: (p) => p.replace(/ɾ/g, "ɹ"),                         // American approximant for r
+  rr: (p) => p.replace(/ɾ/g, "r"),                        // trill symbol
+  ng: (p) => p.replace(/ŋ(?=[ˈ ]|$)/g, "ŋ"),             // placeholder (no-op)
+};
 function applyVowels(ipa, variant) {
-  if (variant === "plain") return ipa;
-  if (variant === "long-noglottal") ipa = ipa.replace(/ʔ/g, "");
-  return ipa.replace(/ˈ([^aeiou]*)([aeiou])/g, (_, onset, v) => variant.startsWith("long") ? `ˈ${onset}${v}ː` : `ˈ${onset}${v === "e" ? "ɛ" : v === "o" ? "ɔ" : v}`);
+  const [base, ...tweaks] = variant.split("+");
+  if (base !== "plain") {
+    if (base === "long-noglottal" || base === "lp") ipa = ipa.replace(/([aeiou])([ˈː]*)ʔ(?=ˈ?([aeiou]))/g, (m, v1, mk, v2) => (v1 === v2 ? m : v1 + mk)).replace(/([^aeiouˈː ])(ˈ?)ʔ/g, "$1$2").replace(/^ʔ/, "");  // drop ʔ, but keep it between identical vowels (pag-aaral, noong, maaari): without it aa/oo collapse into one long vowel
+    // "lp": phonetically accurate length only -- the stressed vowel of an OPEN, non-final syllable (ˈbaː.ta, ˈtaː.o; Wiktionary [ˈbaː.ɣo]); closed (ˈbaŋ.ko) and final-stressed (baˈtas, niˈto) syllables stay short.
+    if (base === "lp") return fin(ipa.replace(/ˈ((?:tʃ|dʒ|[^aeiouˈˌː ʔ])*)([aeiou])(?=(?:tʃ|dʒ|[^aeiouˈˌː ʔ])[aeiouɪʊ])/g, "ˈ$1$2ː"), tweaks);
+    ipa = ipa.replace(/ˈ([^aeiou]*)([aeiou])/g, (_, onset, v) => base.startsWith("long") ? `ˈ${onset}${v}ː` : `ˈ${onset}${v === "e" ? "ɛ" : v === "o" ? "ɔ" : v}`);
+  }
+  return fin(ipa, tweaks);
 }
+const fin = (ipa, tweaks) => tweaks.reduce((p, t) => TWEAKS[t](p), ipa);
 
 /** Filipino letter names, secondary stress on all but the last letter: OTP -> ˌotiˈpi. */
 function spell(letters) {
@@ -27,7 +44,8 @@ function spell(letters) {
   return l.map((x, i) => (i === l.length - 1 ? "ˈ" : "ˌ") + x).join("");
 }
 
-const orthoEnglish = (w) => /th|ph|ck|ee|sh|(?<![aeiou])w[^aeiou]|[cfqvxz]/.test(w);
+// Spelling that Tagalog does not use (th, ph, ck, ee, sh, c/f/q/v/x/z, geminates, -ble/-tion/-ment/-ness/-ity/-ight...) marks an unlisted English word.
+const orthoEnglish = (w) => /th|ph|ck|ee|sh|(?<![aeiou])w[^aeiou]|[cfqvxz]|bb|dd|ff|ll|mm|pp|rr|ss|tt|[a-z]ble$|[a-z]tion$|[a-z]ment$|[a-z]ness$|[a-z]ity$|[a-z]ight$|ough/.test(w);
 const isEnglishWord = (w) => KEEP_ENGLISH.has(w) || (w.endsWith("s") && KEEP_ENGLISH.has(w.slice(0, -1)));
 
 /** One word -> { ipa } (final) or { en } (needs eSpeak) . */
@@ -68,6 +86,7 @@ async function hyphenated(tok, vowels) {
 
 /** Mixed Taglish sentence -> phoneme string for Kokoro's tokenizer. */
 export async function taglishToPhonemes(text, { vowels = DEFAULT_VOWELS } = {}) {
+  const glue = vowels.split("+").includes("cl");
   text = expandNumbers(text);
   const parts = [];
   let eng = [];
@@ -100,9 +119,9 @@ export async function taglishToPhonemes(text, { vowels = DEFAULT_VOWELS } = {}) 
         continue;
       }
       const it = wordItem(tok, vowels, i === 0);
-      if (it.ipa !== undefined) { await flush(); parts.push(it.ipa); } else eng.push(it.en);
+      if (it.ipa !== undefined) { await flush(); parts.push(glue && PROCLITICS.has(tok.toLowerCase()) ? it.ipa + GLUE : it.ipa); } else eng.push(it.en);
     }
   }
   await flush();
-  return parts.join(" ").replace(/ ([,.;:!?—…])/g, "$1").replace(/\s+/g, " ").trim();
+  return parts.join(" ").replace(new RegExp(`${GLUE} `, "g"), "").replace(new RegExp(GLUE, "g"), "").replace(/ ([,.;:!?—…])/g, "$1").replace(/\s+/g, " ").trim();
 }

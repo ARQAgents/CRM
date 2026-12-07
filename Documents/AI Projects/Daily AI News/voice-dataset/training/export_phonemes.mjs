@@ -7,7 +7,7 @@ process.chdir(fileURLToPath(ttsDir)); // model cache and node_modules resolve re
 const { loadModel, normalize, segment, DEFAULTS } = await import(new URL("tts.mjs", ttsDir));
 const { taglishToPhonemes } = await import(new URL("taglish.mjs", ttsDir));
 
-const [inPath, outPath] = process.argv.slice(2);
+const [inPath, outPath, vowels] = process.argv.slice(2);   // vowels: optional front-end variant (default = production default)
 const items = JSON.parse(readFileSync(inPath, "utf8"));
 const tts = await loadModel();
 const idsOf = (t) => Array.from(t.data, Number);
@@ -18,7 +18,7 @@ for (const it of items) {
     const spoken = normalize(seg.text, it.lang);
     let phonemes, ids;
     if (it.lang === "taglish") {
-      phonemes = await taglishToPhonemes(spoken);
+      phonemes = await taglishToPhonemes(spoken, vowels ? { vowels } : undefined);
       ids = idsOf(tts.tokenizer(phonemes, { truncation: true }).input_ids);
     } else {
       // English path: let kokoro-js phonemize, capture the ids it would feed the model.
