@@ -1,0 +1,874 @@
+{
+ "_note": "Kokoro IPA (plain a e i o u, ɾ, ŋ, ɲ, ˈ). source = en.wikipedia page whose Tagalog IPA template confirms stress (wiki_ipa = raw value); unverified = Mayumi Metro Manila default, no authoritative source found. Personal names: Spanish-origin as Filipinos say them (z/c->s, j->h, ll->ly, v->b).",
+ "Pilipinas": {
+  "ipa": "piliˈpinas",
+  "source": "https://en.wikipedia.org/wiki/Philippines",
+  "wiki_ipa": "pɪ.lɪˈpiː.nɐs"
+ },
+ "Philippines": {
+  "ipa": "ˈfilipins",
+  "source": "unverified"
+ },
+ "Maynila": {
+  "ipa": "maɪˈnila",
+  "source": "https://en.wikipedia.org/wiki/Manila",
+  "wiki_ipa": "maɪˈniː.lɐʔ / luŋˈsod nɐŋ maɪˈniː.lɐʔ"
+ },
+ "Manila": {
+  "ipa": "maˈnila",
+  "source": "unverified"
+ },
+ "Metro Manila": {
+  "ipa": "ˈmetɾo maˈnila",
+  "source": "unverified"
+ },
+ "Kamaynilaan": {
+  "ipa": "kamaɪnilaˈʔan",
+  "source": "unverified"
+ },
+ "Luzon": {
+  "ipa": "luˈson",
+  "source": "https://en.wikipedia.org/wiki/Luzon",
+  "wiki_ipa": "luˈson"
+ },
+ "Visayas": {
+  "ipa": "biˈsajas",
+  "source": "unverified"
+ },
+ "Mindanao": {
+  "ipa": "mindaˈnaʊ",
+  "source": "unverified"
+ },
+ "Quezon City": {
+  "ipa": "ˈkeson ˈsiti",
+  "source": "unverified"
+ },
+ "Quezon": {
+  "ipa": "ˈkeson",
+  "source": "unverified"
+ },
+ "Makati": {
+  "ipa": "maˈkati",
+  "source": "https://en.wikipedia.org/wiki/Makati",
+  "wiki_ipa": "mɐˈkaː.t̪ɪ"
+ },
+ "Pasig": {
+  "ipa": "ˈpasiɡ",
+  "source": "unverified"
+ },
+ "Taguig": {
+  "ipa": "ˈtaɡiɡ",
+  "source": "unverified"
+ },
+ "Mandaluyong": {
+  "ipa": "mandaˈlujoŋ",
+  "source": "https://en.wikipedia.org/wiki/Mandaluyong",
+  "wiki_ipa": "mɐndɐˈlujoŋ / luŋˈsod nɐŋ mɐndɐˈlujoŋ"
+ },
+ "Pasay": {
+  "ipa": "ˈpasaɪ",
+  "source": "https://en.wikipedia.org/wiki/Pasay",
+  "wiki_ipa": "ˈpaː.saɪ̯"
+ },
+ "Parañaque": {
+  "ipa": "paɾaˈɲake",
+  "source": "https://en.wikipedia.org/wiki/Para%C3%B1aque",
+  "wiki_ipa": "paɾaˈɲäke̞"
+ },
+ "Paranaque": {
+  "ipa": "paɾaˈɲake",
+  "source": "https://en.wikipedia.org/wiki/Para%C3%B1aque",
+  "wiki_ipa": "paɾaˈɲäke̞"
+ },
+ "Las Piñas": {
+  "ipa": "las ˈpiɲas",
+  "source": "https://en.wikipedia.org/wiki/Las_Pi%C3%B1as",
+  "wiki_ipa": "las ˈpiɲɐs"
+ },
+ "Muntinlupa": {
+  "ipa": "muntinˈlupa",
+  "source": "https://en.wikipedia.org/wiki/Muntinlupa",
+  "wiki_ipa": "mʊntɪnˈlupɐ"
+ },
+ "Marikina": {
+  "ipa": "maɾiˈkina",
+  "source": "unverified"
+ },
+ "Caloocan": {
+  "ipa": "kaloˈʔokan",
+  "source": "https://en.wikipedia.org/wiki/Caloocan",
+  "wiki_ipa": "kalɔˈʔokan"
+ },
+ "Valenzuela": {
+  "ipa": "balenˈswela",
+  "source": "https://en.wikipedia.org/wiki/Valenzuela%2C_Metro_Manila",
+  "wiki_ipa": "balen'swela"
+ },
+ "Malabon": {
+  "ipa": "maˈlabon",
+  "source": "unverified"
+ },
+ "Navotas": {
+  "ipa": "naˈbotas",
+  "source": "unverified"
+ },
+ "San Juan": {
+  "ipa": "san ˈhwan",
+  "source": "unverified"
+ },
+ "Pateros": {
+  "ipa": "paˈteɾos",
+  "source": "https://en.wikipedia.org/wiki/Pateros",
+  "wiki_ipa": "pɐˈtɛɾos"
+ },
+ "Antipolo": {
+  "ipa": "anˈtipolo",
+  "source": "unverified"
+ },
+ "Cebu": {
+  "ipa": "seˈbu",
+  "source": "https://en.wikipedia.org/wiki/Cebu_City",
+  "wiki_ipa": "lʊn̪ˌsod̪ n̪ɐŋ sɛˈbu"
+ },
+ "Davao": {
+  "ipa": "daˈbaʊ",
+  "source": "unverified"
+ },
+ "Iloilo": {
+  "ipa": "iloˈʔilo",
+  "source": "unverified"
+ },
+ "Bacolod": {
+  "ipa": "baˈkolod",
+  "source": "https://en.wikipedia.org/wiki/Bacolod",
+  "wiki_ipa": "bɐˈkɔlɔd"
+ },
+ "Baguio": {
+  "ipa": "ˈbaɡjo",
+  "source": "https://en.wikipedia.org/wiki/Baguio",
+  "wiki_ipa": "ˈbaɡjo"
+ },
+ "Cagayan de Oro": {
+  "ipa": "kaɡaˈjan de ˈoɾo",
+  "source": "unverified"
+ },
+ "Zamboanga": {
+  "ipa": "samboˈʔaŋɡa",
+  "source": "unverified"
+ },
+ "General Santos": {
+  "ipa": "heneˈɾal ˈsantos",
+  "source": "unverified"
+ },
+ "Tacloban": {
+  "ipa": "takˈloban",
+  "source": "https://en.wikipedia.org/wiki/Tacloban",
+  "wiki_ipa": "tɐkˈloban"
+ },
+ "Dumaguete": {
+  "ipa": "dumaˈɡete",
+  "source": "https://en.wikipedia.org/wiki/Dumaguete",
+  "wiki_ipa": "dʊmɐˈgɛtɛ"
+ },
+ "Legazpi": {
+  "ipa": "leˈɡaspi",
+  "source": "unverified"
+ },
+ "Naga": {
+  "ipa": "ˈnaɡa",
+  "source": "unverified"
+ },
+ "Lucena": {
+  "ipa": "luˈsena",
+  "source": "https://en.wikipedia.org/wiki/Lucena%2C_Philippines",
+  "wiki_ipa": "lʊˈsɛna"
+ },
+ "Batangas": {
+  "ipa": "baˈtaŋɡas",
+  "source": "https://en.wikipedia.org/wiki/Batangas",
+  "wiki_ipa": "bɐˈtaŋgas"
+ },
+ "Cavite": {
+  "ipa": "kaˈbite",
+  "source": "https://en.wikipedia.org/wiki/Cavite",
+  "wiki_ipa": "kɐˈbiː.tɛ"
+ },
+ "Laguna": {
+  "ipa": "laˈɡuna",
+  "source": "https://en.wikipedia.org/wiki/Laguna_(province)",
+  "wiki_ipa": "lɐˈɣuː.na"
+ },
+ "Rizal": {
+  "ipa": "ɾiˈsal",
+  "source": "unverified"
+ },
+ "Bulacan": {
+  "ipa": "bulaˈkan",
+  "source": "unverified"
+ },
+ "Pampanga": {
+  "ipa": "pamˈpaŋɡa",
+  "source": "unverified"
+ },
+ "Tarlac": {
+  "ipa": "taɾˈlak",
+  "source": "https://en.wikipedia.org/wiki/Tarlac",
+  "wiki_ipa": "tɐɾˈlak"
+ },
+ "Nueva Ecija": {
+  "ipa": "ˈnweba eˈsiha",
+  "source": "unverified"
+ },
+ "Pangasinan": {
+  "ipa": "paŋasiˈnan",
+  "source": "unverified"
+ },
+ "Ilocos": {
+  "ipa": "iˈlokos",
+  "source": "unverified"
+ },
+ "Laoag": {
+  "ipa": "laʊˈaɡ",
+  "source": "https://en.wikipedia.org/wiki/Laoag",
+  "wiki_ipa": "laʊˈag"
+ },
+ "Vigan": {
+  "ipa": "ˈbiɡan",
+  "source": "unverified"
+ },
+ "Benguet": {
+  "ipa": "beŋˈɡet",
+  "source": "unverified"
+ },
+ "Isabela": {
+  "ipa": "isaˈbela",
+  "source": "unverified"
+ },
+ "Cagayan": {
+  "ipa": "kaɡaˈjan",
+  "source": "https://en.wikipedia.org/wiki/Cagayan",
+  "wiki_ipa": "kagɐˈjan"
+ },
+ "Tuguegarao": {
+  "ipa": "tuɡeɡaˈɾaʊ",
+  "source": "https://en.wikipedia.org/wiki/Tuguegarao",
+  "wiki_ipa": "tʊgɛ̝gäˈɾaʊ"
+ },
+ "Bataan": {
+  "ipa": "bataˈʔan",
+  "source": "https://en.wikipedia.org/wiki/Bataan",
+  "wiki_ipa": "bɐtɐˈʔan / bɐtɐˈʔan"
+ },
+ "Zambales": {
+  "ipa": "samˈbales",
+  "source": "unverified"
+ },
+ "Olongapo": {
+  "ipa": "oloŋɡaˈpo",
+  "source": "https://en.wikipedia.org/wiki/Olongapo",
+  "wiki_ipa": "ʔoˌloːŋ.ɡɐˈpo"
+ },
+ "Subic": {
+  "ipa": "ˈsubik",
+  "source": "unverified"
+ },
+ "Angeles": {
+  "ipa": "ˈaŋheles",
+  "source": "https://en.wikipedia.org/wiki/Angeles%2C_Philippines",
+  "wiki_ipa": "ˈaŋhɛlɛs"
+ },
+ "San Fernando": {
+  "ipa": "san feɾˈnando",
+  "source": "unverified"
+ },
+ "Mindoro": {
+  "ipa": "minˈdoɾo",
+  "source": "unverified"
+ },
+ "Palawan": {
+  "ipa": "paˈlawan",
+  "source": "https://en.wikipedia.org/wiki/Palawan",
+  "wiki_ipa": "pɐˈlaː.wan"
+ },
+ "Puerto Princesa": {
+  "ipa": "ˈpweɾto pɾinˈsesa",
+  "source": "https://en.wikipedia.org/wiki/Puerto_Princesa",
+  "wiki_ipa": "ˌpwɛɾ.to pɾɪnˈsɛ.sɐ"
+ },
+ "Boracay": {
+  "ipa": "boˈɾakaɪ",
+  "source": "https://en.wikipedia.org/wiki/Boracay",
+  "wiki_ipa": "bɔˈrakaɪ"
+ },
+ "Aklan": {
+  "ipa": "akˈlan",
+  "source": "unverified"
+ },
+ "Bohol": {
+  "ipa": "buˈhol",
+  "source": "https://en.wikipedia.org/wiki/Bohol",
+  "wiki_ipa": "buˈhol"
+ },
+ "Tagbilaran": {
+  "ipa": "taɡbiˈlaɾan",
+  "source": "unverified"
+ },
+ "Siargao": {
+  "ipa": "ʃaɾˈɡaʊ",
+  "source": "unverified"
+ },
+ "Leyte": {
+  "ipa": "ˈleɪte",
+  "source": "unverified"
+ },
+ "Samar": {
+  "ipa": "ˈsamaɾ",
+  "source": "unverified"
+ },
+ "Negros": {
+  "ipa": "ˈneɡɾos",
+  "source": "https://en.wikipedia.org/wiki/Negros_Island",
+  "wiki_ipa": "ˈnegɾos"
+ },
+ "Panay": {
+  "ipa": "ˈpanaɪ",
+  "source": "unverified"
+ },
+ "Masbate": {
+  "ipa": "masˈbate",
+  "source": "unverified"
+ },
+ "Albay": {
+  "ipa": "alˈbaɪ",
+  "source": "https://en.wikipedia.org/wiki/Albay",
+  "wiki_ipa": "ɐlˈbaɪ"
+ },
+ "Sorsogon": {
+  "ipa": "soɾˈsoɡon",
+  "source": "unverified"
+ },
+ "Camarines Sur": {
+  "ipa": "kamaˈɾines suɾ",
+  "source": "unverified"
+ },
+ "Bicol": {
+  "ipa": "ˈbikol",
+  "source": "unverified"
+ },
+ "Marinduque": {
+  "ipa": "maɾinˈduke",
+  "source": "https://en.wikipedia.org/wiki/Marinduque",
+  "wiki_ipa": "maɾinˈduke"
+ },
+ "Romblon": {
+  "ipa": "ɾomˈblon",
+  "source": "https://en.wikipedia.org/wiki/Romblon",
+  "wiki_ipa": "ɾomˈblon"
+ },
+ "Butuan": {
+  "ipa": "buˈtuʔan",
+  "source": "unverified"
+ },
+ "Surigao": {
+  "ipa": "suɾiˈɡaʊ",
+  "source": "unverified"
+ },
+ "Cotabato": {
+  "ipa": "kotaˈbato",
+  "source": "unverified"
+ },
+ "Marawi": {
+  "ipa": "maˈɾawi",
+  "source": "unverified"
+ },
+ "Iligan": {
+  "ipa": "iˈliɡan",
+  "source": "unverified"
+ },
+ "Bukidnon": {
+  "ipa": "bukidˈnon",
+  "source": "unverified"
+ },
+ "Sulu": {
+  "ipa": "suˈlu",
+  "source": "https://en.wikipedia.org/wiki/Sulu",
+  "wiki_ipa": "sʊˈlu"
+ },
+ "Jolo": {
+  "ipa": "hoˈlo",
+  "source": "https://en.wikipedia.org/wiki/Jolo%2C_Sulu",
+  "wiki_ipa": "hoˈlo"
+ },
+ "Basilan": {
+  "ipa": "baˈsilan",
+  "source": "unverified"
+ },
+ "Tawi-Tawi": {
+  "ipa": "ˈtawi ˈtawi",
+  "source": "unverified"
+ },
+ "Bangsamoro": {
+  "ipa": "baŋsaˈmoɾo",
+  "source": "unverified"
+ },
+ "Calabarzon": {
+  "ipa": "kalabaɾˈson",
+  "source": "https://en.wikipedia.org/wiki/Calabarzon",
+  "wiki_ipa": "kalɐbaɾˈsɔn"
+ },
+ "Cordillera": {
+  "ipa": "koɾdilˈjeɾa",
+  "source": "https://en.wikipedia.org/wiki/Cordillera_Administrative_Region",
+  "wiki_ipa": "kɔrdiljɛra"
+ },
+ "Ortigas": {
+  "ipa": "oɾˈtiɡas",
+  "source": "unverified"
+ },
+ "Alabang": {
+  "ipa": "alaˈbaŋ",
+  "source": "https://en.wikipedia.org/wiki/Alabang",
+  "wiki_ipa": "alaˈbɐŋ"
+ },
+ "Cubao": {
+  "ipa": "kuˈbaʊ",
+  "source": "unverified"
+ },
+ "Divisoria": {
+  "ipa": "dibiˈsoɾja",
+  "source": "https://en.wikipedia.org/wiki/Divisoria",
+  "wiki_ipa": "dɪbɪˈsɔɾjɐ, dɪvɪˈsɔɾjɐ"
+ },
+ "Binondo": {
+  "ipa": "biˈnondo",
+  "source": "unverified"
+ },
+ "Intramuros": {
+  "ipa": "intɾaˈmuɾos",
+  "source": "unverified"
+ },
+ "EDSA": {
+  "ipa": "ˈʔedsa",
+  "source": "https://en.wikipedia.org/wiki/Epifanio_de_los_Santos_Avenue",
+  "wiki_ipa": "ˈʔɛd.sɐ"
+ },
+ "Diliman": {
+  "ipa": "diliˈman",
+  "source": "unverified"
+ },
+ "Tagaytay": {
+  "ipa": "taɡaɪˈtaɪ",
+  "source": "https://en.wikipedia.org/wiki/Tagaytay",
+  "wiki_ipa": "tɐgaɪˈtaɪ"
+ },
+ "Calamba": {
+  "ipa": "kaˈlamba",
+  "source": "unverified"
+ },
+ "Santa Rosa": {
+  "ipa": "ˈsanta ˈɾosa",
+  "source": "unverified"
+ },
+ "Biñan": {
+  "ipa": "biˈɲan",
+  "source": "https://en.wikipedia.org/wiki/Bi%C3%B1an",
+  "wiki_ipa": "biˈɲan"
+ },
+ "Dasmariñas": {
+  "ipa": "dasmaˈɾiɲas",
+  "source": "https://en.wikipedia.org/wiki/Dasmari%C3%B1as",
+  "wiki_ipa": "dɐsmaˈɾiɲɐs"
+ },
+ "Bacoor": {
+  "ipa": "bakoˈʔoɾ",
+  "source": "https://en.wikipedia.org/wiki/Bacoor",
+  "wiki_ipa": "bɐkoˈʔoɾ"
+ },
+ "Imus": {
+  "ipa": "ˈʔimus",
+  "source": "https://en.wikipedia.org/wiki/Imus",
+  "wiki_ipa": "ˈʔimus"
+ },
+ "Malolos": {
+  "ipa": "maˈlolos",
+  "source": "https://en.wikipedia.org/wiki/Malolos",
+  "wiki_ipa": "maˈlɔlɔs"
+ },
+ "Meycauayan": {
+  "ipa": "meɪkaˈwajan",
+  "source": "https://en.wikipedia.org/wiki/Meycauayan",
+  "wiki_ipa": "meɪkɐˈwajan"
+ },
+ "Lipa": {
+  "ipa": "liˈpa",
+  "source": "https://en.wikipedia.org/wiki/Lipa%2C_Batangas",
+  "wiki_ipa": "lɪˈpa"
+ },
+ "Mandaue": {
+  "ipa": "manˈdaʊe",
+  "source": "https://en.wikipedia.org/wiki/Mandaue",
+  "wiki_ipa": "mɐnˈdaʊ.ɛ"
+ },
+ "Roxas": {
+  "ipa": "ˈɾohas",
+  "source": "https://en.wikipedia.org/wiki/Roxas%2C_Capiz",
+  "wiki_ipa": "ˈɾohas"
+ },
+ "Dagupan": {
+  "ipa": "daˈɡupan",
+  "source": "https://en.wikipedia.org/wiki/Dagupan",
+  "wiki_ipa": "dɐˈgupan"
+ },
+ "NAIA": {
+  "ipa": "ˈnaɪja",
+  "source": "unverified"
+ },
+ "BGC": {
+  "ipa": "biˌdʒiˈsi",
+  "source": "unverified"
+ },
+ "NCR": {
+  "ipa": "ˌensiˈaɾ",
+  "source": "unverified"
+ },
+ "Hapon": {
+  "ipa": "haˈpon",
+  "source": "unverified"
+ },
+ "Tsina": {
+  "ipa": "ˈtʃina",
+  "source": "unverified"
+ },
+ "Amerika": {
+  "ipa": "aˈmeɾika",
+  "source": "unverified"
+ },
+ "Juan": {
+  "ipa": "hwan",
+  "source": "unverified"
+ },
+ "Jose": {
+  "ipa": "hoˈse",
+  "source": "unverified"
+ },
+ "José": {
+  "ipa": "hoˈse",
+  "source": "unverified"
+ },
+ "Jesus": {
+  "ipa": "heˈsus",
+  "source": "unverified"
+ },
+ "Maria": {
+  "ipa": "maˈɾija",
+  "source": "unverified"
+ },
+ "Rodrigo": {
+  "ipa": "ɾodˈɾiɡo",
+  "source": "unverified"
+ },
+ "Duterte": {
+  "ipa": "duˈteɾte",
+  "source": "unverified"
+ },
+ "Marcos": {
+  "ipa": "ˈmaɾkos",
+  "source": "unverified"
+ },
+ "Bongbong": {
+  "ipa": "ˈboŋboŋ",
+  "source": "unverified"
+ },
+ "Sara": {
+  "ipa": "ˈsaɾa",
+  "source": "unverified"
+ },
+ "Romualdez": {
+  "ipa": "ɾoˈmwaldes",
+  "source": "unverified"
+ },
+ "Aquino": {
+  "ipa": "aˈkino",
+  "source": "unverified"
+ },
+ "Benigno": {
+  "ipa": "beˈniɡno",
+  "source": "unverified"
+ },
+ "Corazon": {
+  "ipa": "koɾaˈson",
+  "source": "unverified"
+ },
+ "Arroyo": {
+  "ipa": "aˈɾojo",
+  "source": "unverified"
+ },
+ "Estrada": {
+  "ipa": "esˈtɾada",
+  "source": "unverified"
+ },
+ "Ramos": {
+  "ipa": "ˈɾamos",
+  "source": "unverified"
+ },
+ "Bonifacio": {
+  "ipa": "boniˈfasjo",
+  "source": "unverified"
+ },
+ "Mabini": {
+  "ipa": "maˈbini",
+  "source": "unverified"
+ },
+ "Manuel": {
+  "ipa": "maˈnwel",
+  "source": "unverified"
+ },
+ "Recto": {
+  "ipa": "ˈɾekto",
+  "source": "unverified"
+ },
+ "Osmeña": {
+  "ipa": "osˈmeɲa",
+  "source": "unverified"
+ },
+ "Magsaysay": {
+  "ipa": "maɡˈsaɪsaɪ",
+  "source": "unverified"
+ },
+ "Macapagal": {
+  "ipa": "makapaˈɡal",
+  "source": "unverified"
+ },
+ "Gonzales": {
+  "ipa": "ɡonˈsales",
+  "source": "unverified"
+ },
+ "Gonzalez": {
+  "ipa": "ɡonˈsales",
+  "source": "unverified"
+ },
+ "Santos": {
+  "ipa": "ˈsantos",
+  "source": "unverified"
+ },
+ "Reyes": {
+  "ipa": "ˈɾejes",
+  "source": "unverified"
+ },
+ "Cruz": {
+  "ipa": "kɾus",
+  "source": "unverified"
+ },
+ "Dela Cruz": {
+  "ipa": "dela ˈkɾus",
+  "source": "unverified"
+ },
+ "Bautista": {
+  "ipa": "baʊˈtista",
+  "source": "unverified"
+ },
+ "Garcia": {
+  "ipa": "ɡaɾˈsija",
+  "source": "unverified"
+ },
+ "Mendoza": {
+  "ipa": "menˈdosa",
+  "source": "unverified"
+ },
+ "Torres": {
+  "ipa": "ˈtoɾes",
+  "source": "unverified"
+ },
+ "Ramirez": {
+  "ipa": "ɾaˈmiɾes",
+  "source": "unverified"
+ },
+ "Fernandez": {
+  "ipa": "feɾˈnandes",
+  "source": "unverified"
+ },
+ "Lopez": {
+  "ipa": "ˈlopes",
+  "source": "unverified"
+ },
+ "Gomez": {
+  "ipa": "ˈɡomes",
+  "source": "unverified"
+ },
+ "Perez": {
+  "ipa": "ˈpeɾes",
+  "source": "unverified"
+ },
+ "Hernandez": {
+  "ipa": "heɾˈnandes",
+  "source": "unverified"
+ },
+ "Villanueva": {
+  "ipa": "biljaˈnweba",
+  "source": "unverified"
+ },
+ "Castillo": {
+  "ipa": "kasˈtiljo",
+  "source": "unverified"
+ },
+ "Rivera": {
+  "ipa": "ɾiˈbeɾa",
+  "source": "unverified"
+ },
+ "Flores": {
+  "ipa": "ˈfloɾes",
+  "source": "unverified"
+ },
+ "De Guzman": {
+  "ipa": "de ˈɡusman",
+  "source": "unverified"
+ },
+ "Pangilinan": {
+  "ipa": "paŋiˈlinan",
+  "source": "unverified"
+ },
+ "Tolentino": {
+  "ipa": "tolenˈtino",
+  "source": "unverified"
+ },
+ "Escudero": {
+  "ipa": "eskuˈdeɾo",
+  "source": "unverified"
+ },
+ "Zubiri": {
+  "ipa": "suˈbiɾi",
+  "source": "unverified"
+ },
+ "Villar": {
+  "ipa": "bilˈjaɾ",
+  "source": "unverified"
+ },
+ "Cayetano": {
+  "ipa": "kajeˈtano",
+  "source": "unverified"
+ },
+ "Hontiveros": {
+  "ipa": "hontiˈbeɾos",
+  "source": "unverified"
+ },
+ "Tulfo": {
+  "ipa": "ˈtulfo",
+  "source": "unverified"
+ },
+ "Teodoro": {
+  "ipa": "teʔoˈdoɾo",
+  "source": "unverified"
+ },
+ "Pascual": {
+  "ipa": "pasˈkwal",
+  "source": "unverified"
+ },
+ "Angara": {
+  "ipa": "anˈɡaɾa",
+  "source": "unverified"
+ },
+ "Miguel": {
+  "ipa": "miˈɡel",
+  "source": "unverified"
+ },
+ "Antonio": {
+  "ipa": "anˈtonjo",
+  "source": "unverified"
+ },
+ "Francisco": {
+  "ipa": "fɾanˈsisko",
+  "source": "unverified"
+ },
+ "Ramon": {
+  "ipa": "ɾaˈmon",
+  "source": "unverified"
+ },
+ "Carlos": {
+  "ipa": "ˈkaɾlos",
+  "source": "unverified"
+ },
+ "Eduardo": {
+  "ipa": "edˈwaɾdo",
+  "source": "unverified"
+ },
+ "Roberto": {
+  "ipa": "ɾoˈbeɾto",
+  "source": "unverified"
+ },
+ "Ricardo": {
+  "ipa": "ɾiˈkaɾdo",
+  "source": "unverified"
+ },
+ "Fernando": {
+  "ipa": "feɾˈnando",
+  "source": "unverified"
+ },
+ "Rogelio": {
+  "ipa": "ɾoˈheljo",
+  "source": "unverified"
+ },
+ "Enrique": {
+  "ipa": "enˈɾike",
+  "source": "unverified"
+ },
+ "Guillermo": {
+  "ipa": "ɡilˈjeɾmo",
+  "source": "unverified"
+ },
+ "Joaquin": {
+  "ipa": "hwaˈkin",
+  "source": "unverified"
+ },
+ "Jaime": {
+  "ipa": "ˈhaɪme",
+  "source": "unverified"
+ },
+ "Javier": {
+  "ipa": "haˈbjeɾ",
+  "source": "unverified"
+ },
+ "Carmen": {
+  "ipa": "ˈkaɾmen",
+  "source": "unverified"
+ },
+ "Teresa": {
+  "ipa": "teˈɾesa",
+  "source": "unverified"
+ },
+ "Rosario": {
+  "ipa": "ɾoˈsaɾjo",
+  "source": "unverified"
+ },
+ "Lourdes": {
+  "ipa": "ˈluɾdes",
+  "source": "unverified"
+ },
+ "Mercedes": {
+  "ipa": "meɾˈsedes",
+  "source": "unverified"
+ },
+ "Dolores": {
+  "ipa": "doˈloɾes",
+  "source": "unverified"
+ },
+ "Concepcion": {
+  "ipa": "konsepˈsjon",
+  "source": "unverified"
+ },
+ "Pilar": {
+  "ipa": "piˈlaɾ",
+  "source": "unverified"
+ },
+ "Isabel": {
+  "ipa": "isaˈbel",
+  "source": "unverified"
+ },
+ "Aboitiz": {
+  "ipa": "aboˈʔitis",
+  "source": "unverified"
+ },
+ "Gokongwei": {
+  "ipa": "ɡoˈkoŋweɪ",
+  "source": "unverified"
+ }
+}

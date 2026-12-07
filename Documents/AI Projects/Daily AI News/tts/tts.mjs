@@ -36,19 +36,30 @@ export function normalize(text, lang = "en") {
   let t = text
     .replace(/https?:\/\/\S+/g, "")
     .replace(/(\d),(?=\d{3}\b)/g, "$1")                      // 1,200 -> 1200
-    .replace(/₱\s?(\d[\d.]*)\s*(trillion|billion|million|thousand)?/gi, (_, n, u) => `${n}${u ? " " + u : ""} pesos`)
-    .replace(/\bPHP\s?(\d[\d.]*)\s*(trillion|billion|million|thousand)?/g, (_, n, u) => `${n}${u ? " " + u : ""} pesos`)
-    .replace(/\$\s?(\d[\d.]*)\s*(trillion|billion|million|thousand)?/gi, (_, n, u) => `${n}${u ? " " + u : ""} dollars`)
-    .replace(/(\d)\s?%/g, "$1 percent")
+    .replace(/(?<=^|\s)([A-HJ-UW-Z])\.(?=\s+[A-Z])/g, "$1")  // middle initial "Juan M. Cruz": no period, read as a letter
     .replace(/(\d)\s?(GW|MW)\b/g, (_, d, u) => `${d} ${u === "GW" ? "gigawatts" : "megawatts"}`)
     .replace(/(\d)\s?(AM|PM)\b/g, (_, d, p) => `${d} ${p[0]}.M.`)
     .replace(/\s&\s/g, " and ")
     .replace(/[“”]/g, '"').replace(/[‘’]/g, "'")
     .replace(/\s+/g, " ")
     .trim();
+  if (lang !== "taglish") { // Taglish money/percent are spelled out by numbers.mjs, in the language of the sentence
+    t = t
+      .replace(/₱\s?(\d[\d.]*)\s*(trillion|billion|million|thousand)?/gi, (_, n, u) => `${n}${u ? " " + u : ""} pesos`)
+      .replace(/\bPHP\s?(\d[\d.]*)\s*(trillion|billion|million|thousand)?/g, (_, n, u) => `${n}${u ? " " + u : ""} pesos`)
+      .replace(/\$\s?(\d[\d.]*)\s*(trillion|billion|million|thousand)?/gi, (_, n, u) => `${n}${u ? " " + u : ""} dollars`)
+      .replace(/(\d)\s?%/g, "$1 percent");
+  }
   for (const [from, to] of loadLexicon()) {
     if (lang === "taglish" && TAGLISH_SKIP.has(from)) continue;
     t = t.replace(new RegExp(`(?<![\\w.])${esc(from)}(?![\\w])`, "g"), to);
+  }
+  if (lang !== "taglish") {
+    // A.I. / A.M. / U.S.: every dot reaches kokoro-js as a full stop (pause + prosody reset). Hyphens spell the letters without one.
+    t = t.replace(/(?<![\p{L}\d])(?:\p{Lu}\.){2,}s?(?![\p{L}\d])/gu, (m, off, str) => {
+      const r = m.replace(/\./g, "-");
+      return r.endsWith("-") ? r.slice(0, -1) + (off + m.length >= str.length ? "." : "") : r;
+    });
   }
   return t.replace(/(?<!\.)\.\.(?!\.)/g, ".");
 }
@@ -70,13 +81,21 @@ export function segment(script, opts = DEFAULTS) {
   return out;
 }
 
-function splitSentences(text) {
+// "Mr." or a middle initial ("Juan M. Cruz") does not end a sentence. I, V, X are left out so "sa Region V." still can.
+const INITIAL = /^[A-HJ-UW-Z]\.$/;
+function endsInNonTerminalPeriod(piece) {
+  const toks = piece.split(" ");
+  const last = toks.at(-1);
+  return ABBREV.has(last) || (INITIAL.test(last) && /^[A-Z][\p{L}'’.-]*$/u.test(toks.at(-2) ?? ""));
+}
+
+export function splitSentences(text) {
   if (!text) return [];
   const raw = text.split(/(?<=[.!?]["']?)\s+(?=["'(]?[A-Z0-9₱$])/);
   const merged = [];
   for (const piece of raw) {
     const last = merged.at(-1);
-    if (last && ABBREV.has(last.split(" ").at(-1))) merged[merged.length - 1] = `${last} ${piece}`;
+    if (last && endsInNonTerminalPeriod(last)) merged[merged.length - 1] = `${last} ${piece}`;
     else merged.push(piece);
   }
   // Kokoro caps input at ~510 tokens; break very long sentences at commas/semicolons.
@@ -102,7 +121,7 @@ export async function synthesize(script, outPath, options = {}) {
   for (const [i, seg] of segs.entries()) {
     const spoken = normalize(seg.text, opts.lang);
     const audio = opts.lang === "taglish"
-      ? await tts.generate_from_ids(tts.tokenizer(await taglishToPhonemes(spoken), { truncation: true }).input_ids, { voice: opts.voice, speed: opts.speed })
+      ? await tts.generate_from_ids(tts.tokenizer(await (opts.phonemize ?? taglishToPhonemes)(spoken), { truncation: true }).input_ids, { voice: opts.voice, speed: opts.speed })
       : await tts.generate(spoken, { voice: opts.voice, speed: opts.speed });
     rate = audio.sampling_rate;
     const samples = trimSilence(audio.audio, rate);

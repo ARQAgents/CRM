@@ -1,0 +1,174 @@
+[
+ {
+  "id": "S1-080",
+  "category": "taglish",
+  "text": "Sabi ng IBPAP, kailangang mag-upskill ang mga manggagawa para hindi maiwan.",
+  "ipa": "saˈbi naŋ ˌaɪbiˈpap, kaɪˈlaŋaŋ maɡʔˈapskil aŋ maˈŋa maŋɡaɡaˈwa ˈpaɾa hinˈdi maʔiˈwan.",
+  "_src": "Sabi:lexicon ng:lexicon IBPAP:companies kailangang:lexicon mag-upskill:affixed ang:lexicon mga:lexicon manggagawa:lexicon para:lexicon hindi:lexicon maiwan:lexicon",
+  "note": "IBPAP reading unverified (ay-bi-PAP vs spelled out). mag-upskill: one word, ʔ before vowel-initial English stem."
+ },
+ {
+  "id": "S1-101",
+  "category": "taglish",
+  "text": "Nag-viral ang isang deepfake video ng isang kilalang personalidad.",
+  "ipa": "naɡˈvaɪɾal aŋ iˈsaŋ ˈdipfeɪk ˈvidjo naŋ iˈsaŋ kilaˈlaŋ peɾsonaliˈdad.",
+  "_src": "Nag-viral:lexicon ang:lexicon isang:lexicon deepfake:en-fil video:en-fil ng:lexicon isang:lexicon kilalang:lexicon personalidad:lexicon",
+  "note": "nag-viral one word; v kept (anchor register), b is also natural."
+ },
+ {
+  "id": "S1-102",
+  "category": "taglish",
+  "text": "Nanawagan ang mga mambabatas na higpitan ang batas laban sa deepfakes.",
+  "ipa": "nanaˈwaɡan aŋ maˈŋa mambaˈbatas na hiɡpiˈtan aŋ ˈbatas ˈlaban sa ˈdipfeɪks.",
+  "_src": "Nanawagan:lexicon ang:lexicon mga:lexicon mambabatas:lexicon na:lexicon higpitan:lexicon ang:lexicon batas:lexicon laban:lexicon sa:lexicon deepfakes:en-fil"
+ },
+ {
+  "id": "S1-107",
+  "category": "taglish",
+  "text": "Grabe, ang laki nito.",
+  "ipa": "ˈɡɾabe, aŋ laˈki niˈto.",
+  "_src": "Grabe:lexicon ang:lexicon laki:lexicon nito:lexicon"
+ },
+ {
+  "id": "S1-124",
+  "category": "numbers",
+  "text": "One point two billion pesos.",
+  "ipa": "wˈʌn pˈɔɪnt tˈuː bˈɪliən ˈpesos.",
+  "_src": "One:espeak point:espeak two:espeak billion:espeak pesos:en-fil",
+  "note": "English number line: pesos = PE-sos, not PAY-sohs."
+ },
+ {
+  "id": "S1-132",
+  "category": "numbers",
+  "text": "Mahigit isang daang kumpanya ang lumahok.",
+  "ipa": "maˈhiɡit iˈsaŋ daˈʔaŋ kumˈpaɲa aŋ lumaˈhok.",
+  "_src": "Mahigit:lexicon isang:lexicon daang:lexicon kumpanya:lexicon ang:lexicon lumahok:lexicon",
+  "note": "daang = da-ANG (two syllables, glottal). Fast speech: isandaang."
+ },
+ {
+  "id": "S1-136",
+  "category": "numbers",
+  "text": "Seven A.M., Philippine time.",
+  "ipa": "sˈɛvən ˌeɪˈem, ˈfilipin tˈaɪm.",
+  "_src": "Seven:espeak A.M.:acronym Philippine:en-fil time:espeak"
+ },
+ {
+  "id": "S1-137",
+  "category": "numbers",
+  "text": "Monday, Tuesday, Wednesday, Thursday, Friday.",
+  "ipa": "mˈʌndeɪ, tˈuːzdeɪ, wˈɛnzdeɪ, θˈɜːzdeɪ, fɹˈaɪdeɪ.",
+  "_src": "Monday:espeak Tuesday:espeak Wednesday:espeak Thursday:espeak Friday:espeak"
+ },
+ {
+  "id": "S1-145",
+  "category": "tagalog",
+  "text": "Mabilis na nagbabago ang mundo, kaya kailangan nating matuto.",
+  "ipa": "mabiˈlis na naɡbaˈbaɡo aŋ ˈmundo, kaˈja kaɪˈlaŋan ˈnatiŋ maˈtuto.",
+  "_src": "Mabilis:lexicon na:lexicon nagbabago:lexicon ang:lexicon mundo:lexicon kaya:lexicon kailangan:lexicon nating:lexicon matuto:lexicon"
+ },
+ {
+  "id": "S1-149",
+  "category": "tagalog",
+  "text": "Nagtanong ang bata kung bakit umuulan tuwing hapon.",
+  "ipa": "naɡtaˈnoŋ aŋ ˈbata kuŋ ˈbakit umuʔuˈlan tuˈwiŋ ˈhapon.",
+  "_src": "Nagtanong:lexicon ang:lexicon bata:lexicon kung:lexicon bakit:lexicon umuulan:lexicon tuwing:lexicon hapon:lexicon",
+  "note": "ulan is final-stressed (u-LAN) -> umuulan u-mu-u-LAN."
+ },
+ {
+  "id": "S2-042",
+  "category": "taglish",
+  "text": "Hindi kailanman hihingin ng bangko ang OTP mo sa text o tawag.",
+  "ipa": "hinˈdi kaɪlanˈman hihiˈŋin naŋ ˈbaŋko aŋ ˌotiˈpi mo sa tekst o ˈtawaɡ.",
+  "_src": "Hindi:lexicon kailanman:lexicon hihingin:lexicon ng:lexicon bangko:lexicon ang:lexicon OTP:acronym mo:lexicon sa:lexicon text:en-fil o:lexicon tawag:lexicon"
+ },
+ {
+  "id": "S2-073",
+  "category": "tagalog",
+  "text": "Nawala ang aking payong sa jeep kahapon.",
+  "ipa": "nawaˈla aŋ ˈakiŋ ˈpajoŋ sa dʒip kaˈhapon.",
+  "_src": "Nawala:lexicon ang:lexicon aking:lexicon payong:lexicon sa:lexicon jeep:en-fil kahapon:lexicon",
+  "note": "nawala = na-wa-LA (root walâ is final-stressed). Current G2P says na-WA-la: wrong."
+ },
+ {
+  "id": "S2-074",
+  "category": "tagalog",
+  "text": "Kailangan kong magpagupit bago ang kasal ng pinsan ko.",
+  "ipa": "kaɪˈlaŋan koŋ maɡpaɡuˈpit ˈbaɡo aŋ kaˈsal naŋ ˈpinsan ko.",
+  "_src": "Kailangan:lexicon kong:lexicon magpagupit:lexicon bago:lexicon ang:lexicon kasal:lexicon ng:lexicon pinsan:lexicon ko:lexicon"
+ },
+ {
+  "id": "S2-075",
+  "category": "tagalog",
+  "text": "Pinagpawisan siya matapos maglaro ng basketball.",
+  "ipa": "pinaɡpaˈwisan ʃa maˈtapos maɡlaˈɾo naŋ ˈbasketbol.",
+  "_src": "Pinagpawisan:lexicon siya:lexicon matapos:lexicon maglaro:lexicon ng:lexicon basketball:en-fil"
+ },
+ {
+  "id": "S2-106",
+  "category": "numbers",
+  "text": "Bumaba ng three point two percent ang inflation.",
+  "ipa": "bumaˈba naŋ θɹˈiː pˈɔɪnt tˈuː peɾˈsent aŋ inˈfleɪʃon.",
+  "_src": "Bumaba:lexicon ng:lexicon three:espeak point:espeak two:espeak percent:en-fil ang:lexicon inflation:en-fil"
+ },
+ {
+  "id": "S2-108",
+  "category": "numbers",
+  "text": "Labing-anim na milyong Pilipino ang gumagamit ng online banking.",
+  "ipa": "labiŋˈʔanim na milˈjoŋ piliˈpino aŋ ɡumaˈɡamit naŋ ˈonlaɪn ˈbaŋkiŋ.",
+  "_src": "Labing-anim:lexicon na:lexicon milyong:lexicon Pilipino:lexicon ang:lexicon gumagamit:lexicon ng:lexicon online:en-fil banking:en-fil",
+  "note": "labing-anim one word, stress on A of anim. Pilipino is Tagalog (mid-sentence capital must not route to English)."
+ },
+ {
+  "id": "S3-089",
+  "category": "taglish",
+  "text": "Ilang oras ang kailangan? Isang hapon lang para magsimula.",
+  "ipa": "iˈlaŋ ˈoɾas aŋ kaɪˈlaŋan? iˈsaŋ ˈhapon laŋ ˈpaɾa maɡsimuˈla.",
+  "_src": "Ilang:lexicon oras:lexicon ang:lexicon kailangan:lexicon Isang:lexicon hapon:lexicon lang:lexicon para:lexicon magsimula:lexicon",
+  "note": "ilang (how many) = i-LANG, final stress."
+ },
+ {
+  "id": "S3-117",
+  "category": "taglish",
+  "text": "Sa Baguio, gumagamit ang mga hotel ng AI para sa translation ng reviews.",
+  "ipa": "sa ˈbaɡjo, ɡumaˈɡamit aŋ maˈŋa hoˈtel naŋ ˌeɪˈaɪ ˈpaɾa sa tɾansˈleɪʃon naŋ ɾiˈvjus.",
+  "_src": "Sa:lexicon Baguio:places gumagamit:lexicon ang:lexicon mga:lexicon hotel:en-fil ng:lexicon AI:acronym para:lexicon sa:lexicon translation:en-fil ng:lexicon reviews:en-fil",
+  "note": "Baguio = BAG-yo (2 syllables). AI = ey-AY with no pause; never A.I. with dots. hotel = ho-TEL."
+ },
+ {
+  "id": "S3-174",
+  "category": "tagalog",
+  "text": "Ang wika ay salamin ng kultura ng isang bayan.",
+  "ipa": "aŋ ˈwika aɪ saˈlamin naŋ kulˈtuɾa naŋ iˈsaŋ ˈbajan.",
+  "_src": "Ang:lexicon wika:lexicon ay:lexicon salamin:lexicon ng:lexicon kultura:lexicon ng:lexicon isang:lexicon bayan:lexicon"
+ },
+ {
+  "id": "S3-175",
+  "category": "tagalog",
+  "text": "Natutunan niya ang halaga ng pagtitipid sa murang edad.",
+  "ipa": "natuˈtunan ɲa aŋ halaˈɡa naŋ paɡtiˈtipid sa ˈmuɾaŋ ˈedad.",
+  "_src": "Natutunan:lexicon niya:lexicon ang:lexicon halaga:lexicon ng:lexicon pagtitipid:lexicon sa:lexicon murang:lexicon edad:lexicon",
+  "note": "murang (young) penultimate: MU-rang; medium confidence. halaga = ha-la-GA."
+ },
+ {
+  "id": "S3-179",
+  "category": "numbers",
+  "text": "Tumaas ng eight percent ang benta ng mga gadget.",
+  "ipa": "tumaˈʔas naŋ ˈeɪt peɾˈsent aŋ ˈbenta naŋ maˈŋa ˈɡadʒet.",
+  "_src": "Tumaas:lexicon ng:lexicon eight:espeak percent:en-fil ang:lexicon benta:lexicon ng:lexicon mga:lexicon gadget:en-fil"
+ },
+ {
+  "id": "S3-182",
+  "category": "numbers",
+  "text": "Ang bagong data center ay may kapasidad na fifty megawatts.",
+  "ipa": "aŋ ˈbaɡoŋ ˈdeɪta ˈsenteɾ aɪ maɪ kapasiˈdad na fˈɪfti ˈmeɡawats.",
+  "_src": "Ang:lexicon bagong:lexicon data:en-fil center:en-fil ay:lexicon may:lexicon kapasidad:lexicon na:lexicon fifty:espeak megawatts:en-fil",
+  "note": "fifty kept English (big unit figure in tech context); see numbers.md."
+ },
+ {
+  "id": "S3-194",
+  "category": "taglish",
+  "text": "Wala pang pahayag ang kumpanya.",
+  "ipa": "waˈla paŋ pahaˈjaɡ aŋ kumˈpaɲa.",
+  "_src": "Wala:lexicon pang:lexicon pahayag:lexicon ang:lexicon kumpanya:lexicon"
+ }
+]
