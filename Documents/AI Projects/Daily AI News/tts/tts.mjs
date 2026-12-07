@@ -1,10 +1,10 @@
 // Local, free TTS for the ARQAgents Daily AI News video (Kokoro-82M via ONNX, CPU only).
 // synthesize(script) -> WAV/MP3 + captions.json (per-sentence timings for the video).
-import { readFileSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { env } from "@huggingface/transformers";
+import { env, Tensor, RawAudio } from "@huggingface/transformers";
 import { KokoroTTS } from "kokoro-js";
 import { taglishToPhonemes } from "./taglish.mjs";
 
@@ -12,7 +12,36 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 if (process.env.KOKORO_CACHE) env.cacheDir = process.env.KOKORO_CACHE; // put the model on D: on the G7
 
 const MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX";
-export const DEFAULTS = { voice: "af_heart", speed: 1.0, lang: "en", dtype: "fp32", sentencePause: 0.28, paragraphPause: 0.7 };
+// The founder's cloned voice: a private Kokoro style vector (.bin, float32 [510,256]) kept OUTSIDE the repo.
+// Looked up at ARQ_VOICE_FILE, else <KOKORO_CACHE>/voices/arq.bin (the gate already passes KOKORO_CACHE to the render).
+export const CUSTOM_VOICE = "arq";
+export function customVoiceFile() {
+  const f = process.env.ARQ_VOICE_FILE || (process.env.KOKORO_CACHE ? join(process.env.KOKORO_CACHE, "voices", "arq.bin") : null);
+  return f && existsSync(f) ? f : null;
+}
+let customStyle = null;
+function loadCustomStyle() {
+  if (customStyle) return customStyle;
+  const f = customVoiceFile();
+  if (!f) throw new Error(`voice "${CUSTOM_VOICE}" requested but no voice file (set ARQ_VOICE_FILE or put voices/arq.bin under KOKORO_CACHE)`);
+  const b = readFileSync(f);
+  if (b.length !== 510 * 256 * 4) throw new Error(`${f} is ${b.length} bytes, expected ${510 * 256 * 4} (float32 [510,256])`);
+  return (customStyle = new Float32Array(b.buffer, b.byteOffset, b.length / 4).slice());
+}
+// kokoro-js only knows its built-in voice names; teach this instance one more, mirroring its own generate_from_ids.
+function addCustomVoice(tts) {
+  const validate = tts._validate_voice.bind(tts), fromIds = tts.generate_from_ids.bind(tts);
+  tts._validate_voice = (v) => (v === CUSTOM_VOICE ? "a" : validate(v)); // "a" = American English phonemes
+  tts.generate_from_ids = async (ids, o = {}) => {
+    if (o.voice !== CUSTOM_VOICE) return fromIds(ids, o);
+    const off = 256 * Math.min(Math.max(ids.dims.at(-1) - 2, 0), 509);
+    const { waveform } = await tts.model({ input_ids: ids, style: new Tensor("float32", loadCustomStyle().slice(off, off + 256), [1, 256]), speed: new Tensor("float32", [o.speed ?? 1], [1]) });
+    return new RawAudio(waveform.data, 24000);
+  };
+  return tts;
+}
+
+export const DEFAULTS = { voice: "am_liam", speed: 1.0, lang: "en", dtype: "fp32", sentencePause: 0.28, paragraphPause: 0.7 };
 
 const ABBREV = new Set(["Mr.", "Mrs.", "Ms.", "Dr.", "Jr.", "Sr.", "St.", "vs.", "Inc.", "Corp.", "Co.", "U.S.", "U.K.", "No.", "e.g.", "i.e."]);
 
@@ -88,12 +117,14 @@ function splitSentences(text) {
 
 let ttsPromise = null;
 export function loadModel(dtype = DEFAULTS.dtype) {
-  ttsPromise ??= KokoroTTS.from_pretrained(MODEL_ID, { dtype, device: "cpu" });
+  ttsPromise ??= KokoroTTS.from_pretrained(MODEL_ID, { dtype, device: "cpu" }).then(addCustomVoice);
   return ttsPromise;
 }
 
 export async function synthesize(script, outPath, options = {}) {
   const opts = { ...DEFAULTS, ...options };
+  // English uses the founder's cloned voice when its file is installed; Taglish keeps the stock voice until it passes his ear.
+  if (!options.voice && opts.lang === "en" && customVoiceFile()) opts.voice = CUSTOM_VOICE;
   const tts = await loadModel(opts.dtype);
   const segs = segment(script, opts);
   const chunks = [];
