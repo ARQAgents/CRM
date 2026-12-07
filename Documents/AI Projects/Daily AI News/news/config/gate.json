@@ -12,7 +12,7 @@
     "publish_grace_min": 30,
     "reminders": ["06:30", "09:00", "12:00", "17:00", "21:00", "23:00"]
   },
-  "render": { "p95_min": 35, "measured": false, "upload_min": 5, "safety_min": 10, "max_age_h": 6 },
+  "render": { "p95_min": 40, "measured": true, "upload_min": 5, "safety_min": 10, "max_age_h": 6 },
   "publish": { "lead_min": 12 },
   "pipeline": { "timeout_min": 20 },
   "min_approved": 3,

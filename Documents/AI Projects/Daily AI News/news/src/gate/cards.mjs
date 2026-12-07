@@ -31,7 +31,7 @@ export function cardA(sv, { index, total, editor }) {
   if (sv.normalized) L.push("NOTE: hidden or compatibility characters were removed from this story's text; what you see is what is hashed and posted.");
   if (meta.review_flag) L.push(`REVIEW FLAG: weak allegation words: ${meta.review_flag.words.map((w) => oneLine(w, 60)).join(", ")} in ${meta.review_flag.lines.join(", ")}`);
   // Only the script can span lines; its continuation lines are prefixed so no line of article text can look like a gate label.
-  L.push(`HEADLINE: ${oneLine(ep.headline, 1000)}`, `SCRIPT: ${clean(ep.script).split("\n").join("\n| ")}`, `WHY: ${oneLine(ep.why, 1000)}`);
+  L.push(`HEADLINE: ${oneLine(ep.headline, 1000)}`, ...sv.links.slice(0, 1).map((l) => `LINK: ${oneLine(l.url, 600)}`), `SCRIPT: ${clean(ep.script).split("\n").join("\n| ")}`, `WHY: ${oneLine(ep.why, 1000)}`);
   if (ep.figure) L.push(`FIGURE: ${oneLine(figureText(ep.figure), 400)}`);
   L.push("SOURCES (same as sources.txt):", ...sv.links.map((l) => `  ${oneLine(l.outlet, 200)}: ${oneLine(l.url, 600)}`));
   if (meta.wire_evidence) L.push(`WIRE: ${oneLine(meta.wire_evidence, 300)}`);
@@ -56,7 +56,7 @@ ${editor.notes.slice(0, SHOWN_NOTES).map((n) => `  ${oneLine(n.line ?? "-", 8)} 
 
 export function evidenceB(sv) {
   const url = sv.meta.url ?? sv.links[0]?.url ?? "";
-  const L = [`EVIDENCE for story ${sv.sid6} (source sentence verbatim, who asserts it, URL)`];
+  const L = [`EVIDENCE for story ${sv.sid6} (source sentence verbatim, who asserts it, URL)`, `${oneLine(sv.headline ?? sv.ep?.headline ?? "", 200)}`, ...(url ? [`LINK: ${oneLine(url, 600)}`] : [])];
   for (const l of sv.meta.lines ?? []) {
     L.push(`${l.id}  "${oneLine(l.text, 500)}"`);
     if (l.template) { L.push("   (fixed template line, no source claim)"); continue; }
