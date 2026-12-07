@@ -10,6 +10,9 @@ import { validateEpisode } from "./validate.mjs";
 import { W, H, introScene, storyScene, bridgeScene, outroScene, captionsScene, backdropScene, chromeScene } from "./templates.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+// HyperFrames is a pinned local dependency (video/package.json); telemetry and update checks off.
+const HF = `"${join(HERE, "node_modules", ".bin", process.platform === "win32" ? "hyperframes.cmd" : "hyperframes")}"`;
+const HF_ENV = { ...process.env, HYPERFRAMES_NO_TELEMETRY: "1", HF_CLI_TELEMETRY_DISABLED: "1", HYPERFRAMES_NO_UPDATE_CHECK: "1", DO_NOT_TRACK: "1" };
 const args = process.argv.slice(2);
 const flags = new Set(args.filter((a) => a.startsWith("--")));
 const [epPath, outArg] = args.filter((a) => !a.startsWith("--"));
@@ -121,9 +124,9 @@ writeFileSync(join(OUT, "meta.json"), JSON.stringify({ id: `arq-news-${ep.date}`
 console.log(`  project: ${OUT}  (${TOTAL}s, ${blocks.length} scenes, ${caps.length} sentences)`);
 
 if (flags.has("--render")) {
-  execSync("npx --yes hyperframes@0.10.4 check", { cwd: OUT, stdio: "inherit" });
+  execSync(`${HF} check`, { cwd: OUT, stdio: "inherit", env: HF_ENV });
   const raw = join(OUT, "render.raw.mp4"), final = join(OUT, `arq-daily-ai-news-${ep.date}.mp4`);
-  execSync(`npx --yes hyperframes@0.10.4 render --output "${raw}"`, { cwd: OUT, stdio: "inherit" });
+  execSync(`${HF} render --output "${raw}"`, { cwd: OUT, stdio: "inherit", env: HF_ENV });
   // The render mix lands around -19.5 LUFS; bring it to social loudness (-16 LUFS, -1.5 dBTP) without touching the picture.
   execSync(`ffmpeg -y -loglevel error -i "${raw}" -c:v copy -af loudnorm=I=-16:TP=-1.5:LRA=11 -ar 48000 -c:a aac -b:a 192k -movflags +faststart "${final}"`);
   rmSync(raw);
