@@ -1,0 +1,9 @@
+{
+  "name": "arq-news-video",
+  "private": true,
+  "type": "module",
+  "description": "Builds the daily news video. HyperFrames is pinned here (audited 2026-12-07) instead of fetched by npx at render time.",
+  "dependencies": {
+    "hyperframes": "0.10.4"
+  }
+}
