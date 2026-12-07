@@ -45,6 +45,14 @@ export const DEFAULTS = { voice: "am_liam", speed: 1.0, lang: "en", dtype: "fp32
 
 const ABBREV = new Set(["Mr.", "Mrs.", "Ms.", "Dr.", "Jr.", "Sr.", "St.", "vs.", "Inc.", "Corp.", "Co.", "U.S.", "U.K.", "No.", "e.g.", "i.e."]);
 
+// "Mr." or a middle initial ("Juan M. Cruz") does not end a sentence. I, V, X are left out so "sa Region V." still can.
+const INITIAL = /^[A-HJ-UW-Z]\.$/;
+function endsInNonTerminalPeriod(piece) {
+  const toks = piece.split(" ");
+  const last = toks.at(-1);
+  return ABBREV.has(last) || (INITIAL.test(last) && /^[A-Z][\p{L}'’.-]*$/u.test(toks.at(-2) ?? ""));
+}
+
 let lexicon = null;
 function loadLexicon() {
   if (!lexicon) {
@@ -71,6 +79,7 @@ export function normalize(text, lang = "en") {
     .replace(/(\d)\s?%/g, "$1 percent")
     .replace(/(\d)\s?(GW|MW)\b/g, (_, d, u) => `${d} ${u === "GW" ? "gigawatts" : "megawatts"}`)
     .replace(/(\d)\s?(AM|PM)\b/g, (_, d, p) => `${d} ${p[0]}.M.`)
+    .replace(/(?<=^|\s)([A-HJ-UW-Z])\.(?=\s+[A-Z])/g, "$1")  // middle initial "Juan M. Cruz": no period, read as a letter
     .replace(/\s&\s/g, " and ")
     .replace(/[“”]/g, '"').replace(/[‘’]/g, "'")
     .replace(/\s+/g, " ")
@@ -105,7 +114,7 @@ function splitSentences(text) {
   const merged = [];
   for (const piece of raw) {
     const last = merged.at(-1);
-    if (last && ABBREV.has(last.split(" ").at(-1))) merged[merged.length - 1] = `${last} ${piece}`;
+    if (last && endsInNonTerminalPeriod(last)) merged[merged.length - 1] = `${last} ${piece}`;
     else merged.push(piece);
   }
   // Kokoro caps input at ~510 tokens; break very long sentences at commas/semicolons.
