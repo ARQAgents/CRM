@@ -115,7 +115,9 @@ export function storyScene({ id, dur, story, index, total }) {
   const r = REGION[story.region];
   const fig = story.figure ? parseFigure(story.figure.value) : null;
   const figLen = story.figure ? String(story.figure.value).length : 2;
-  const figSize = Math.min(250, Math.floor(520 / (figLen * 0.43)));
+  // ~460px usable in the 528px card after padding; display glyphs (and ₱) run ~0.47em wide, so size for 0.5em per character.
+  // "₱500B" at the old 0.43 estimate came out 241px and overflowed by 64px (2026-12-08 render failed the layout check).
+  const figSize = Math.min(250, Math.floor(460 / (figLen * 0.5)));
   const hl = story.headline.length;
   const hlSize = hl > 80 ? 62 : hl > 58 ? 70 : 80;
   const num = String(index + 1).padStart(2, "0");
