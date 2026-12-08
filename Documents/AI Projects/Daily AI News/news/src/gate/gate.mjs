@@ -45,7 +45,7 @@ export function createGate(deps) {
   const audit = (date, rec, system = false) => appendApproval(P.approvals(date), { ...rec, now: clock(), approver: system ? null : { id: Number(approverId), name: lastName }, gateVersion: GATE_VERSION });
   const say = (text, opts) => tg.send(chatId, text, opts);
   const clockText = (ms) => (manilaParts(ms).date === manilaDate(clock()) ? manilaParts(ms).hhmm : pht(ms)); // HH:MM today, full date when it is another day
-  const quiet = async (fn, what) => { try { return await fn(); } catch (e) { log({ evt: "error", what, msg: redactErr(e.message) }); return null; } };
+  const quiet = async (fn, what) => { try { return await fn(); } catch (e) { try { log({ evt: "error", what, msg: redactErr(e?.message) }); } catch { /* a broken logger must not break the gate */ } return null; } };
   const alert = async (text) => { const r = await quiet(() => say(`ALERT: ${shortWinPaths(text)}`), "alert"); if (r === null && alertFallback) await quiet(async () => alertFallback(text), "alert fallback"); return r; };
   const notify = (day, prev) => { if (onPhase) Promise.resolve().then(() => onPhase(day, prev)).catch((e) => log({ evt: "error", what: "onPhase", msg: redactErr(e?.message) })); };
   // Where the render in day.render lives: "full" = the preview of the whole draft (also after it was moved under the cut: from_full), "cut" = the render of the cut.
@@ -399,7 +399,8 @@ export function createGate(deps) {
   const background = new Set(), uploading = new Set();
   // Nothing started here may end as an unhandled rejection (the daemon shuts down on those): every failure is logged and alerted.
   const inBackground = (p, what) => {
-    const q = p.catch(async (e) => { log({ evt: "background_failed", what, msg: redactErr(e?.message) }); await alert(`${what} failed: ${redactErr(e?.message)}`); }).finally(() => background.delete(q));
+    // the handler itself cannot throw: a failing log or alert must not turn into an unhandled rejection either
+    const q = p.catch(async (e) => { await quiet(async () => { try { log({ evt: "background_failed", what, msg: redactErr(e?.message) }); } catch { /* still alert */ } await alert(`${what} failed: ${redactErr(e?.message)}`); }, "background failure report"); }).finally(() => background.delete(q));
     background.add(q);
     return q;
   };
@@ -543,7 +544,7 @@ export function createGate(deps) {
     // went out and the answer was lost) is adopted, never duplicated.
     const pub0 = day.publish ?? {}, saved = pub0.when_ms ?? null;
     let d = save({ ...day, publish: { ...pub0, caption_sha: cs, upload_file: pub0.upload_file ?? null, post_id: null, recheck_at: null, last_poll_at: null, last_error: null } });
-    let whenMs, orphan = null, rejected = null, unclear = null;
+    let whenMs, orphan = null, rejected = null, unclear = null, adoptedAfterError = false;
     try {
       if (!d.publish.upload_file) {
         if (!d.publish.notified_at) {
@@ -571,11 +572,11 @@ export function createGate(deps) {
             // The request may have reached the poster: look at once, never POST again. Found -> adopt it. Not found, or the poster cannot be asked -> UNKNOWN, the founder decides.
             let found = null;
             try { found = await poster.findLive({ whenMs, captionSha: cs }); } catch { /* cannot be asked */ }
-            if (found) { post = found; d = { ...d, publish: { ...d.publish, adopted_after_error: redactErr(e.message) } }; } else unclear = e;
+            if (found) { post = found; d = { ...d, publish: { ...d.publish, adopted_after_error: redactErr(e.message) } }; adoptedAfterError = true; } else unclear = e;
           }
         }
       }
-      if (!rejected && !unclear) d = { ...d, publish: { ...d.publish, post_id: post.id, adopted: !!live } };
+      if (!rejected && !unclear) d = { ...d, publish: { ...d.publish, post_id: post.id, adopted: !!live || adoptedAfterError } };
     } catch (e) { save({ ...d, publish: { ...d.publish, last_error: redactErr(e.message) } }); log({ evt: "schedule_failed", msg: redactErr(e.message) }); throw e; } // the caller counts repeats and alerts
     if (rejected) {
       const reason = `the poster refused the post (${redactErr(rejected.message)}); nothing was created`;
@@ -697,13 +698,15 @@ export function createGate(deps) {
 
   // The end-of-day line: outcome and spend, once per day, sent as soon as the day is closed and announced (publish, expiry, skip...).
   // A /retry or /confirm-* reopens the day and clears summary_sent, so the final outcome gets its own line.
+  // A day that closed before anyone decided anything has no approver log, and that is normal.
+  const neverDecided = (day) => ["SKIPPED_PREFLIGHT", "SKIPPED_MISSED_START", "SKIPPED_PIPELINE"].includes(day.phase) && !day.cut && !(day.stories ?? []).some((s) => s.status !== "PENDING");
   async function summarize(date) {
     if (!summary) return;
     const day = loadDay(P.day(date));
     if (!day || day.corrupt || day.summary_sent || !isTerminal(day) || !day.finalized) return;
     // the day's last log record hash goes out with the summary: a copy outside this machine that a later edit of the log cannot match
     const v = verifyLog(P.approvals(date));
-    const anchor = v.ok ? ` Approver log: ${v.lines} lines, final hash ${v.head}.` : v.reason === "no log file" ? " Approver log: 0 lines." : ` Approver log DAMAGED at line ${v.line}.`; // a day skipped before any decision has no log: that is not damage
+    const anchor = v.ok ? ` Approver log: ${v.lines} lines, final hash ${v.head}.` : v.reason === "no log file" ? (neverDecided(day) ? " Approver log: 0 lines." : " Approver log DAMAGED (missing).") : ` Approver log DAMAGED at line ${v.line}.`; // only a day that never got to a decision may have no log
     const line = oneLine(summary(day, { update: !!day.reopened }), 600) + anchor;
     log({ evt: "summary", date, line });
     await quiet(() => say(line), "summary");

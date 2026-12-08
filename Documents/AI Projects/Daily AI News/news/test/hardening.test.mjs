@@ -460,3 +460,19 @@ test("C5 archive + meta: source text, sha256, url, fetched_at per kept story; pe
   // the gatherer carries the RSS description and wire evidence per member
   assert.ok("summary" in g.shortlist[0].members[0] && "wire" in g.shortlist[0].members[0]);
 });
+
+// Windows answers open(lock, "wx") with EPERM (not EEXIST) while the holder is deleting the lock: that used to crash a worker under load.
+test("B2d2 spend: heavy lock contention never crashes a process (EPERM while the lock is being deleted is contention)", async () => {
+  const dirs = Array.from({ length: 10 }, () => newLedger());
+  const worker = join(dirs[0].d, "worker2.mjs");
+  writeFileSync(worker, `import { createSpend } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "..", "src", "spend.mjs")).href)};
+const s = createSpend({ path: process.argv[2], capUsd: 0.05, runCapUsd: 1, phpPerUsd: 58, date: "x", runId: "w" });
+let ok = 0;
+for (let i = 0; i < 15; i++) { try { s.record({ ticket: s.reserve(0.004), kind: "w", model: "m", usd: 0.004 }); ok++; } catch (e) { if (e.code !== 5) throw e; } }
+console.log(ok);`);
+  const run = (path) => new Promise((res) => { let err = ""; const p = spawn(process.execPath, [worker, path]); p.stderr.on("data", (b) => (err += b)); p.on("exit", (c) => res({ c, err })); });
+  const results = await Promise.all(dirs.flatMap(({ path }) => [run(path), run(path), run(path), run(path)]));
+  const bad = results.filter((r) => r.c !== 0);
+  assert.deepEqual(bad.map((r) => r.err.split("\n").find((l) => /Error/.test(l))), [], "no worker may crash");
+  for (const { path } of dirs) assert.equal(readSpend(path).entries.length, 12, "each ledger took exactly 12 reservations");
+});
