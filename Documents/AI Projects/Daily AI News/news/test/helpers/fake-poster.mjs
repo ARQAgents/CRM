@@ -17,6 +17,7 @@ export async function fakePoster({ now = () => Date.now() } = {}) {
       if (req.method === "POST" && req.url === "/api/post") {
         if (!String(req.headers["content-type"]).includes("application/json")) return reply(415, { error: "json only" });
         const j = JSON.parse(body.toString());
+        if (st.createStatus) return reply(st.createStatus, { error: "injected" });
         if (!st.uploads.has(j.media?.file)) return reply(400, { error: "unknown file" });
         if (Date.parse(j.when) <= now()) return reply(400, { error: "when must be in the future" });
         st.postCount++;

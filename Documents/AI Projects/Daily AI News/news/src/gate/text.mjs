@@ -11,10 +11,14 @@ export function clean(s) {
 export const flat = (s) => clean(s).replace(/\s+/g, " ").trim();
 export const oneLine = (s, max = 400) => { const t = flat(s); return t.length > max ? `${t.slice(0, max - 1)}\u2026` : t; };
 // Error text from an outside service, bound for Telegram or saved state: one line, secrets masked, capped.
-export const redactErr = (s, max = 200) => oneLine(String(s ?? "").replace(/(bearer\s+|(?:access_token|token|secret|password|authorization|api[_-]?key)["']?\s*[:=]\s*["']?)[^\s"',;&]+/gi, "$1[redacted]").replace(/[A-Za-z0-9_-]{24,}/g, "[redacted]"), max);
+export const redactErr = (s, max = 200) => oneLine(shortWinPaths(String(s ?? "")).replace(/(bearer\s+|(?:access_token|token|secret|password|authorization|api[_-]?key)["']?\s*[:=]\s*["']?)[^\s"',;&]+/gi, "$1[redacted]").replace(/[A-Za-z0-9_-]{24,}/g, "[redacted]"), max);
 
 // Paths in error text shrink to the file name: a chat message never shows where things live on the machine.
-export const shortPaths = (s) => String(s ?? "").replace(/(?:[A-Za-z]:)?[\\/](?:[^\s\\/"'()]+[\\/])+([^\s\\/"'()]+)/g, "$1");
+// Windows drive paths and UNC paths may contain spaces: take everything up to a quote, a closing paren or the end of the line, keep the last segment.
+// (A drive letter must stand alone, so "https://x" is not a path.)
+const lastSegment = (m) => m.slice(Math.max(m.lastIndexOf("\\"), m.lastIndexOf("/")) + 1);
+export const shortWinPaths = (s) => String(s ?? "").replace(/(?:(?<![A-Za-z0-9])[A-Za-z]:|\\\\[^\\/\s"')]+)[\\/][^"')\r\n]*/g, lastSegment);
+export const shortPaths = (s) => shortWinPaths(s).replace(/\/(?:[^\s\\/"'()]+\/)+([^\s\\/"'()]+)/g, "$1");
 
 // Telegram caps a message at 4096 chars; split at 3800 on a line break where possible, never inside a surrogate pair.
 export function splitText(text, max = 3800) {

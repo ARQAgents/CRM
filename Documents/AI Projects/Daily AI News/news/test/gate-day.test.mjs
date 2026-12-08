@@ -167,13 +167,12 @@ test("acc 6: only 2 approved -> the day is skipped with no render, even if the f
     for (const i of [0, 1]) await w.decide(w.make(), i, "a");
     for (const i of [2, 3]) await w.decide(w.make(), i, "r");
     await tickAt(w, "05:10");
-    assert.equal(w.day().phase, "CUT_PROPOSED"); assert.equal(w.day().cut.skip, true);
-    assert.ok(w.fk.sent.at(-1).text.includes("the day will be skipped"));
-    await w.tapCut(w.make(), "ca"); // not offered, but forged
-    assert.equal(w.day().phase, "CUT_PROPOSED");
-    await w.tapCut(w.make(), "cx");
-    assert.equal(w.day().phase, "SKIPPED_BY_FOUNDER");
-    await tickAt(w, "05:11");
+    assert.equal(w.day().phase, "SKIPPED_BY_FOUNDER", "closed by the gate: no card that lingers until the end of the day");
+    assert.equal(w.day().reason, "only 2 approved, 3 needed");
+    await tickAt(w, "05:11"); await tickAt(w, "06:31");
+    assert.ok(w.sent().some((t) => t.startsWith("Today is skipped: only 2 approved, 3 needed. Nothing was posted.")), "a final message");
+    assert.equal(w.sent().filter((t) => t.startsWith("Reminder")).length, 0, "no reminders");
+    assert.equal(w.day().finalized, true);
     assert.equal(w.runner.started.filter((s) => s.kind === "render").length, 1, "only the preview, killed when it was clear nothing can post");
     assert.equal(w.runner.status(w.runner.started[1].pid).alive, false);
     assert.equal(w.fp.calls.length, 0);
@@ -329,7 +328,12 @@ test("acc 3 in the gate: a red story needs the typed string; /pending resends wi
     assert.ok(w.sent().at(-1).includes(`APPROVE RED ${old.sid6}`));
     await w.text(w.make(), `APPROVE RED ${old.sid6.slice(0, 4)}`);
     assert.equal(w.day().stories[0].status, "RED_CONFIRM_WAIT");
-    await w.text(w.make(), `APPROVE RED ${old.sid6}`);
+    await w.text(w.make(), `APPROVE RED ${old.sid6}`); // the video of the full draft is still rendering: the typed approval waits for it
+    assert.equal(w.day().stories[0].status, "RED_CONFIRM_WAIT"); assert.match(w.sent().at(-1), /still rendering/);
+    w.finishRender(0); await tickAt(w, "05:04"); // delivered at 05:04
+    await tickAt(w, "05:05"); await w.text(w.make(), `APPROVE RED ${old.sid6}`);
+    assert.equal(w.day().stories[0].status, "RED_CONFIRM_WAIT"); assert.match(w.sent().at(-1), /^The video of the full draft was delivered at .* This approval opens \d+ s from now/);
+    w.clock.set("05:09"); await w.text(w.make(), `APPROVE RED ${old.sid6}`); // its length + 15 s have passed
     assert.equal(w.day().stories[0].status, "APPROVED");
     const ev = readFileSync(approvalsPath(w.root, w.cfg.channel, D), "utf8");
     assert.ok(ev.includes(`"typed_text":"APPROVE RED ${old.sid6}"`));

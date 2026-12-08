@@ -86,3 +86,18 @@ test("heal: newestReport reads the newest report written since the check started
   assert.equal(newestReport(out, Date.now() - 5000).n, "new", "a half-written report is skipped");
   assert.equal(newestReport(tmpDir(), 0), null);
 });
+
+test("heal PoC: only a sideways overflow is fixed; bottom-only, no figure, negative or absurd figures are refused (exit 3), a heal never enlarges", () => {
+  const out = project();
+  const refuse = (over, why) => { const p = planHeal(report([overflow({ overflow: over })]), out); assert.equal(p.ok, false, JSON.stringify(over)); assert.match(p.why, why, JSON.stringify(over)); };
+  refuse({ bottom: 80 }, /does not overflow sideways/);                 // taller than its box: a smaller font is a guess
+  refuse(undefined, /does not overflow sideways/);                      // no figure at all (the old code scaled by the container width)
+  refuse({ right: 0 }, /does not overflow sideways/);
+  refuse({ right: -50 }, /does not overflow sideways/);                 // negative: would enlarge the text
+  refuse({ right: "wide" }, /does not overflow sideways/);
+  refuse({ right: 9999 }, /^#s2-fv shrink ratio -|would have to shrink|not below 1/);
+  // left overflow is as fixable as right overflow; the ratio never reaches 1
+  const left = planHeal(report([overflow({ overflow: { left: 1 } })]), out);
+  assert.equal(left.ok, true); assert.equal(left.fixes[0].to, Math.floor(241 * (591 / 592) * 0.95), "a 1 px overflow still shrinks the text (safety margin included)");
+  for (const right of [1, 30, 64, 200, 290]) { const p = planHeal(report([overflow({ overflow: { right } })]), out); if (p.ok) assert.ok(p.fixes[0].to < p.fixes[0].from && p.fixes[0].to >= Math.floor(241 * 0.5), `right ${right}`); }
+});

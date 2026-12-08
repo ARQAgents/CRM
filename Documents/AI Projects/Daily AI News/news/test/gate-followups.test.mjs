@@ -74,8 +74,9 @@ test("2. the post time is set AFTER the upload with the real lead (12 min), what
       assert.equal(w.day().publish.when_ms, doneAt + 12 * 60e3);
       assert.equal(w.fp.posts[0].when, isoManila(doneAt + 12 * 60e3));
       assert.ok(w.day().publish.when_ms - w.clock.now >= 10 * 60e3, "at least 10 minutes between scheduling and the post");
-      const msgs = w.sent(); // a cut the founder has not seen comes as a video with the notice as its caption
-      assert.ok(w.fk.videos.some((v) => v.caption === "Render done. Uploading; it will post at about 05:57. /hold to stop."), w.fk.videos.map((v) => v.caption).join("|"));
+      const msgs = w.sent(); // a cut that is not the delivered video: the notice, and its own video (sent in the background)
+      assert.ok(msgs.some((t) => t === "Render done. Uploading; it will post at about 05:57. /hold to stop."), msgs.join("|"));
+      assert.ok(w.fk.videos.some((v) => v.caption === "The video that will post."), w.fk.videos.map((v) => v.caption).join("|"));
       const sch = msgs.find((t) => t.startsWith("Scheduled for ")); assert.ok(sch.includes(". /hold until "), sch);
       await w.text(w.make(), "/hold"); // the founder still has time
       assert.equal(w.day().phase, "HELD"); assert.equal(w.fp.posts.length, 0);
@@ -182,7 +183,7 @@ test("6. a reopened day reports its final outcome as an UPDATE after the one SUM
     w.fp.posts.at(-1).status = "done"; w.fp.posts.at(-1).results = { facebook: { id: "1_2" } };
     await tickAt(w, "05:58"); assert.equal(w.day().phase, "PUBLISHED");
     await tickAt(w, "06:00");
-    assert.deepEqual(w.sent().filter((t) => t.startsWith("SUMMARY") || t.startsWith("UPDATE")), [`SUMMARY ${D}: PUBLISH_FAILED`, `UPDATE ${D}: PUBLISHED`]);
+    assert.deepEqual(w.sent().filter((t) => t.startsWith("SUMMARY") || t.startsWith("UPDATE")).map((t) => t.split(" Approver log:")[0]), [`SUMMARY ${D}: PUBLISH_FAILED`, `UPDATE ${D}: PUBLISHED`]);
   } finally { await w.close(); }
 });
 

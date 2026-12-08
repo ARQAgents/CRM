@@ -98,7 +98,7 @@ test("decide: render and publish phases", () => {
   assert.equal(decide(R({ ...started, restarts: 1 }), at("09:40"), cfg, { renderAlive: false }).to, "RENDER_FAILED");
   assert.equal(decide(R(started), at("15:00"), cfg, { renderAlive: false }).do, "restart_render"); // no clock deadline on the retry either
   assert.equal(decide(R({ exit: 0, mp4_sha: "x" }), at("06:30"), cfg).do, "mark_rendered");
-  assert.equal(decide(R({ exit: 1, retries: 1 }), at("06:30"), cfg).to, "RENDER_FAILED"); // the one automatic retry is used up
+  assert.equal(decide({ ...R({ exit: 1 }), auto_retries: 1 }, at("06:30"), cfg).to, "RENDER_FAILED"); // the one automatic retry is used up
   assert.equal(decide(R({ exit: 1 }), at("06:30"), cfg).do, "retry_render");
   assert.equal(decide(R({ exit: 0 }), at("06:30"), cfg, { mp4Exists: true }).do, "finish_render");
   for (const t of ["05:40", "06:59:40", "10:00"]) assert.equal(decide({ ...base, phase: "RENDERED" }, at(t), cfg).do, "schedule_publish", t);

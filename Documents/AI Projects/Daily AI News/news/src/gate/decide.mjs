@@ -35,10 +35,10 @@ export function decide(day, now, cfg, facts = {}) {
   const stale = () => day.cut?.approved_at != null && !day.render?.mp4_sha && now - day.cut.approved_at > cfg.render.max_age_h * 3600e3;
   const p = day.pipeline, r = day.render, pub = day.publish, grace = cfg.schedule.publish_grace_min * MIN;
   // Progress of the render job in day.render: an action, NOOP while it runs, or null once it is finished (mp4_sha set).
-  // A failure other than a failed check or a timeout gets one automatic re-render (same cut, same day, approval not stale).
+  // A failure other than a failed check or a timeout gets one automatic re-render per DAY (same cut, approval not stale), however many renders the day has.
   const renderStep = (failTo) => {
     if (facts.renderAlive) return now > r.started_at + (cfg.render.p95_min + cfg.render.safety_min) * MIN ? { do: "kill_render" } : NOOP;
-    if (r.exit != null && r.exit !== 0) return r.exit !== CHECK_EXIT && r.exit !== TIMEOUT_EXIT && !r.retries && now < s.expiresAt && !stale() ? { do: "retry_render" } : failTo(`render exit ${r.exit}`);
+    if (r.exit != null && r.exit !== 0) return r.exit !== CHECK_EXIT && r.exit !== TIMEOUT_EXIT && !day.auto_retries && now < s.expiresAt && !stale() ? { do: "retry_render" } : failTo(`render exit ${r.exit}`);
     if (r.mp4_sha) return null;
     if (r.exit === 0 && facts.mp4Exists) return { do: "finish_render" };
     // dead child, no clean exit on record (restart, crash): trust nothing it wrote, run it once more
