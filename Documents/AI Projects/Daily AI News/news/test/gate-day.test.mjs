@@ -37,7 +37,8 @@ test("acc 5,6,7,8,10,11,12,15: a full mocked day with a restart before every tic
     w.finishPipeline(0);
     assert.equal(await step("05:03"), "AWAITING_APPROVAL"); // cards go out as soon as DRAFTED
     const afterCards = w.sent().length;
-    assert.equal(afterCards, 4 * 2 + 1); // 4 x (card + evidence) + dropped digest
+    assert.equal(afterCards, 4 * 2 + 2); // 4 x (card + evidence) + dropped digest + caption preview
+    assert.equal(w.runner.started.filter((s) => s.kind === "render").length, 1, "the preview render of the full draft starts with the cards");
     await until(w, "05:10");
     assert.equal(w.sent().length, afterCards, "restarts must not resend cards");
     const log0 = approvalsPath(w.root, w.cfg.channel, D);
@@ -48,21 +49,16 @@ test("acc 5,6,7,8,10,11,12,15: a full mocked day with a restart before every tic
     await w.decide(w.make(), 3, "r");
     assert.deepEqual(w.day().stories.map((s) => s.status), ["APPROVED", "APPROVED", "APPROVED", "REJECTED"]);
     assert.equal(w.day().phase, "AWAITING_APPROVAL");
-    await step("05:12");
-    assert.equal(w.day().phase, "CUT_PROPOSED");
-    const cutMsg = w.fk.sent.at(-1);
-    assert.ok(cutMsg.text.startsWith(`CUT FOR ${D}`) && cutMsg.text.includes("Corrections: ryan@arqagents.com"));
+    assert.equal(await step("05:12"), "RENDERING"); // the last decision cuts and renders by itself: no cut tap
     const nSent = w.fk.sent.length;
-    await until(w, "05:15"); assert.equal(w.fk.sent.length, nSent, "cut message is sent once");
-    assert.equal(w.runner.started.length, 1, "no render before the cut is approved"); // acc 7
-    await w.tapCut(w.make(), "ca");
-    assert.equal(w.day().phase, "CUT_APPROVED");
+    await until(w, "05:15"); assert.equal(w.fk.sent.length, nSent, "nothing is sent twice");
+    assert.equal(w.runner.started.filter((s) => s.kind === "render").length, 2, "preview (killed, a story was rejected) + the cut"); // acc 7
     assert.equal(await step("05:16"), "RENDERING");
     const cutDir = join(w.outRoot, D, "cut");
     const cutEp = JSON.parse(readFileSync(join(cutDir, "episode.json"), "utf8"));
     assert.equal(cutEp.stories.length, 3);
     for (const t of ["05:17", "05:18"]) await step(t);
-    assert.equal(w.runner.started.filter((s) => s.kind === "render").length, 1, "live render is not started twice by restarts");
+    assert.equal(w.runner.started.filter((s) => s.kind === "render").length, 2, "live render is not started twice by restarts");
     w.finishRender(0);
     await step("05:20");
     assert.equal(w.day().phase, "SCHEDULED");
@@ -87,9 +83,9 @@ test("acc 5,6,7,8,10,11,12,15: a full mocked day with a restart before every tic
     const v = verifyLog(log0);
     assert.equal(v.ok, true); assert.ok(final.includes(v.head), "log head goes off-box with the result");
     const evs = readFileSync(log0, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-    assert.deepEqual([...new Set(evs.map((e) => e.event))].sort(), ["approve", "card_sent", "cut_approved", "cut_proposed", "published", "reject", "render_start", "request_sent", "scheduled", "state"]);
-    const ca = evs.find((e) => e.event === "cut_approved");
-    assert.equal(ca.approver_telegram_id, ME); assert.ok(ca.cut_sha && ca.draft_episode_sha && ca.cut_sha !== ca.draft_episode_sha);
+    assert.deepEqual([...new Set(evs.map((e) => e.event))].sort(), ["approve", "card_sent", "cut_auto", "published", "reject", "render_start", "request_sent", "scheduled", "state"]);
+    const ca = evs.find((e) => e.event === "cut_auto");
+    assert.equal(ca.approver_telegram_id, null, "the gate wrote it by itself"); assert.ok(ca.cut_sha && ca.draft_episode_sha && ca.cut_sha !== ca.draft_episode_sha);
     for (const e of evs.filter((x) => x.event === "approve")) assert.ok(e.story_id && e.text_sha256 && e.archive_sha256 && e.ts_utc && e.ts_pht);
 
     // acc 15: the bot token is in no file and no log line
@@ -121,7 +117,7 @@ test("acc 5: no decision all day -> EXPIRED at 23:59:59 and not before, timeouts
     // restart the gate at every step: 10 min steps through the day (reminders must still be sent once each)
     for (let t = at("05:10"); t < at("23:59"); t += 10 * 60e3) { w.clock.now = t; await w.make().tick(); assert.equal(w.day().phase, "AWAITING_APPROVAL", new Date(t).toISOString()); }
     assert.equal(reminders().length, 6); // 06:30 09:00 12:00 17:00 21:00 23:00
-    assert.equal(w.runner.started.filter((s) => s.kind === "render").length, 0);
+    assert.equal(w.runner.started.filter((s) => s.kind === "render").length, 1, "only the preview of the full draft");
     await tickAt(w, "23:59:58");
     assert.equal(w.day().phase, "AWAITING_APPROVAL", "one second before the end the approval window is still open");
     assert.equal(reminders().length, 6);
@@ -131,7 +127,8 @@ test("acc 5: no decision all day -> EXPIRED at 23:59:59 and not before, timeouts
     assert.deepEqual(d.stories.map((s) => s.status), ["APPROVED", "REJECTED_TIMEOUT", "REJECTED_TIMEOUT", "REJECTED_TIMEOUT"]);
     await tickAt(w, "23:59:59");
     assert.ok(w.sent().some((t) => t.startsWith("No publish today (timeout)")));
-    assert.equal(w.runner.started.filter((s) => s.kind === "render").length, 0);
+    assert.equal(w.runner.started.filter((s) => s.kind === "render").length, 1);
+    assert.equal(w.runner.status(w.runner.started.find((s) => s.kind === "render").pid).alive, false, "the preview render is killed with the day");
     assert.equal(w.fp.calls.length, 0);
     assert.ok(states(w) && Object.values(states(w)).every((s) => s === "rejected")); // freed, not blocked
     // a late tap after expiry changes nothing
@@ -156,10 +153,10 @@ test("acc 11: restart after the end of day -> EXPIRED; a box that was down all d
     const n = w.fk.sent.length;
     await tickAt(w, "06:40"); // box was down from 05:03 to 06:40: the old 06:10 cutoff does not exist any more
     assert.equal(w.day().phase, "AWAITING_APPROVAL");
-    assert.ok(w.fk.sent.length <= n + 1); // at most the one reminder
+    assert.ok(w.fk.sent.length <= n + 2); // at most the one reminder and the notice that the preview render ran out of time (no render finishes in this world)
     await tickAt(w, "23:59:59"); // down until midnight
     assert.equal(w.day().phase, "EXPIRED");
-    assert.equal(w.runner.started.filter((s) => s.kind === "render").length, 0);
+    assert.equal(w.runner.started.filter((s) => s.kind === "render").length, 1, "only the preview");
   } finally { await w.close(); }
 });
 
@@ -177,7 +174,8 @@ test("acc 6: only 2 approved -> the day is skipped with no render, even if the f
     await w.tapCut(w.make(), "cx");
     assert.equal(w.day().phase, "SKIPPED_BY_FOUNDER");
     await tickAt(w, "05:11");
-    assert.equal(w.runner.started.filter((s) => s.kind === "render").length, 0);
+    assert.equal(w.runner.started.filter((s) => s.kind === "render").length, 1, "only the preview, killed when it was clear nothing can post");
+    assert.equal(w.runner.status(w.runner.started[1].pid).alive, false);
     assert.equal(w.fp.calls.length, 0);
     assert.deepEqual(Object.values(states(w)).sort(), ["blocked", "blocked", "rejected", "rejected"]);
   } finally { await w.close(); }
@@ -190,14 +188,12 @@ test("acc 7: the cut or the video changed after approval -> render/publish refus
       await until(w, "05:01"); w.finishPipeline(0); await tickAt(w, "05:03");
       for (const i of [0, 1, 2]) await w.decide(w.make(), i, "a");
       await w.decide(w.make(), 3, "r");
-      await tickAt(w, "05:05");
+      await tickAt(w, "05:05"); // every decision is in: the gate cuts and renders by itself
       const cutDir = join(w.outRoot, D, "cut");
-      if (tamper === "cut") appendFileSync(join(cutDir, "caption.txt"), "BUY CRYPTO\n");
-      await w.tapCut(w.make(), "ca");
-      await tickAt(w, "05:06");
       if (tamper === "cut") {
-        assert.equal(w.day().phase, "RENDER_FAILED"); assert.match(w.day().reason, /changed after approval/);
-        assert.equal(w.runner.started.filter((s) => s.kind === "render").length, 0);
+        appendFileSync(join(cutDir, "caption.txt"), "BUY CRYPTO\n");
+        w.finishRender(0); await tickAt(w, "05:07");
+        assert.equal(w.day().phase, "PUBLISH_FAILED"); assert.match(w.day().reason, /changed after approval/);
       } else {
         w.finishRender(0);
         w.fp.down = true; await tickAt(w, "05:07"); // rendered, but the poster is unreachable: still RENDERED
@@ -217,7 +213,7 @@ test("acc 8: poster failure modes: unreachable never POSTs blind; lost response 
   try {
     await until(w, "05:01"); w.finishPipeline(0); await tickAt(w, "05:03");
     for (const i of [0, 1, 2]) await w.decide(w.make(), i, "a");
-    await w.decide(w.make(), 3, "r"); await tickAt(w, "05:05"); await w.tapCut(w.make(), "ca"); await tickAt(w, "05:06");
+    await w.decide(w.make(), 3, "r"); await tickAt(w, "05:05"); await tickAt(w, "05:06");
     w.finishRender(0);
     w.fp.down = true;
     await tickAt(w, "05:20"); await tickAt(w, "05:21");
@@ -262,7 +258,7 @@ test("acc 8: a publish failure inside the retry window can be retried once with 
   try {
     await until(w, "05:01"); w.finishPipeline(0); await tickAt(w, "05:03");
     for (const i of [0, 1, 2]) await w.decide(w.make(), i, "a");
-    await w.decide(w.make(), 3, "r"); await tickAt(w, "05:05"); await w.tapCut(w.make(), "ca"); await tickAt(w, "05:06");
+    await w.decide(w.make(), 3, "r"); await tickAt(w, "05:05"); await tickAt(w, "05:06");
     w.finishRender(0); await tickAt(w, "05:20");
     w.fp.posts[0].status = "failed";
     await tickAt(w, "07:00:30");
@@ -362,12 +358,12 @@ test("restart mid card-send: only the missing cards go out (acc 11)", async () =
     w.clock.set("05:03"); await g1.tick(); clearInterval(t);
     const d = w.day();
     assert.equal(d.phase, "DRAFTED"); assert.ok(d.tg.request_sent_at);
-    const have = w.fk.sent.length; assert.ok(have >= 3 && have < 9);
+    const have = w.fk.sent.length; assert.ok(have >= 3 && have < 10);
     w.fk.rejectSend = null;
     await tickAt(w, "05:04");
     assert.equal(w.day().phase, "AWAITING_APPROVAL");
-    assert.equal(w.fk.sent.length, 9, "exactly 4 cards + 4 evidence + 1 digest, nothing duplicated");
-    assert.equal(new Set(w.sent()).size, 9);
+    assert.equal(w.fk.sent.length, 10, "exactly 4 cards + 4 evidence + 1 digest + the caption preview, nothing duplicated");
+    assert.equal(new Set(w.sent()).size, 10);
   } finally { await w.close(); }
 });
 

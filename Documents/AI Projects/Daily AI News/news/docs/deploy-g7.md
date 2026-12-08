@@ -140,6 +140,8 @@ A day that was skipped on purpose (`/skip`, expired, held, the dry run) sends a 
 
 ## 8. Deploys, rollback
 
+**One review round:** the full draft renders while you review (the video arrives in Telegram when done) and the last Approve/Reject cuts and renders by itself; there is no cut tap. If every story is approved and you watched the video, it posts 2 minutes after the upload; otherwise 12 minutes after, with /hold. A failed render is retried once by itself, then the bot says why and `/rerender` tries again (2 a day, before 23:59:59). Logs: `logsender-<date>.log` (the last error line is what Telegram quotes), `out<date>ullendercheck-failed.json` / `heal.json` for check problems and auto-fixes.
+
 **Deploy window: do not deploy between 04:50 and the cards going out (about 05:45), nor while a render or publish is running.** Waiting for the approval is safe to restart (the window stays open until 23:59:59); the safest time is after the day's summary line. A restart at any other time is safe too: state is on disk, the Telegram offset is saved after each handled update, a child already running is picked up by its pid.
 
 ```powershell

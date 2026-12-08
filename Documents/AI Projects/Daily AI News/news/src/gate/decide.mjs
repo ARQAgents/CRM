@@ -3,11 +3,15 @@ import { isTerminal } from "./state.mjs";
 
 const NOOP = { do: "noop" };
 const MIN = 60e3;
+export const CHECK_EXIT = 3;    // video/build.mjs: the HyperFrames check failed (a bad composition, not a flaky render)
+export const TIMEOUT_EXIT = 124; // the render ran out of time (runner timer or kill_render)
 const undecided = (s) => s.status === "PENDING" || s.status === "RED_CONFIRM_WAIT";
 
 // Level-triggered scheduler: a pure function of persisted state, the Manila clock and facts probed from outside
 // (child processes alive, files on disk). No timers, so a reboot or a missed tick just resolves on the next call.
 // facts: {pipelineAlive, draftReady, renderAlive, mp4Exists, otherRendering}
+// The render of the FULL draft (every story) starts as soon as the draft exists and runs while the founder reviews; day.render.dir says which
+// folder it lives in ("full" = preview, "cut" = the render of the approved cut). When the last story is decided the gate cuts by itself.
 // There is no approval cutoff: the only expiry is the end of the gate day (s.expiresAt). Once the cut is approved every deadline is relative to
 // that moment (render timeout from the render start, post time from the render end), so a late approval just runs later.
 export function decide(day, now, cfg, facts = {}) {
@@ -27,8 +31,29 @@ export function decide(day, now, cfg, facts = {}) {
     return due.length ? { do: "remind", key: due.at(-1).key, keys: due.map((r) => r.key) } : null;
   };
   // an approval older than render.max_age_h is not trusted to render and post by itself: the founder is asked again
-  const stale = () => day.cut?.approved_at != null && now - day.cut.approved_at > cfg.render.max_age_h * 3600e3;
+  // (a finished render is exempt: a video that is already done does not go bad)
+  const stale = () => day.cut?.approved_at != null && !day.render?.mp4_sha && now - day.cut.approved_at > cfg.render.max_age_h * 3600e3;
   const p = day.pipeline, r = day.render, pub = day.publish, grace = cfg.schedule.publish_grace_min * MIN;
+  // Progress of the render job in day.render: an action, NOOP while it runs, or null once it is finished (mp4_sha set).
+  // A failure other than a failed check or a timeout gets one automatic re-render (same cut, same day, approval not stale).
+  const renderStep = (failTo) => {
+    if (facts.renderAlive) return now > r.started_at + (cfg.render.p95_min + cfg.render.safety_min) * MIN ? { do: "kill_render" } : NOOP;
+    if (r.exit != null && r.exit !== 0) return r.exit !== CHECK_EXIT && r.exit !== TIMEOUT_EXIT && !r.retries && now < s.expiresAt && !stale() ? { do: "retry_render" } : failTo(`render exit ${r.exit}`);
+    if (r.mp4_sha) return null;
+    if (r.exit === 0 && facts.mp4Exists) return { do: "finish_render" };
+    // dead child, no clean exit on record (restart, crash): trust nothing it wrote, run it once more
+    if (stale()) return { do: "reconfirm_cut" };
+    return !r.restarts ? { do: "restart_render" } : failTo("render died twice");
+  };
+  const failTo = (reason) => ({ do: "fail", to: "RENDER_FAILED", reason });
+  // review is open: keep the preview render of the full draft moving, tell the founder when it fails, send the video when it is done
+  const preview = () => {
+    if (!r) return !facts.otherRendering ? { do: "start_full" } : null;
+    if (r.failed) return r.failed.notified ? null : { do: "notify_failed" };
+    const a = renderStep((reason) => ({ do: "full_failed", reason }));
+    if (a) return a.do === "noop" ? null : a;
+    return !r.video && (r.video_failures ?? 0) < 3 && day.tg?.request_sent_at != null ? { do: "send_video" } : null; // 3 failed uploads: the founder reviews without the video (it is then not a "watched" video)
+  };
 
   switch (day.phase) {
     case "IDLE":
@@ -42,6 +67,7 @@ export function decide(day, now, cfg, facts = {}) {
       return facts.draftReady ? { do: "mark_drafted" } : { do: "fail", to: "SKIPPED_PIPELINE", reason: "pipeline left no episode" };
     case "DRAFTED":
       if (now >= s.expiresAt) return expire("end of day before the cards went out");
+      if (!r && !facts.otherRendering) return { do: "start_full" };
       if (cfg.editor.enabled && !day.editor.checked && now < s.editorDeadline) return { do: "poll_editor" };
       return { do: "send_cards" };
     case "AWAITING_APPROVAL": {
@@ -49,24 +75,24 @@ export function decide(day, now, cfg, facts = {}) {
       const lapsed = day.stories.find((x) => x.status === "RED_CONFIRM_WAIT" && now > x.red_wait.wait_until);
       if (lapsed) return { do: "red_wait_lapse", sid: lapsed.sid6 };
       if (!day.stories.some(undecided)) return { do: "propose_cut" };
-      return remind() ?? NOOP;
+      return preview() ?? remind() ?? NOOP;
     }
     case "CUT_PROPOSED": {
       if (now >= s.expiresAt) return expire("cut not confirmed by 23:59:59");
       if (!day.cut.msg_id) return { do: "send_cut" };
       return remind() ?? NOOP;
     }
-    case "CUT_APPROVED": // one render at a time on the machine: a day still rendering from before midnight goes first
+    case "CUT_APPROVED": { // one render at a time on the machine: a day still rendering from before midnight goes first
+      // the preview render of the full draft IS the render of this cut when every story was approved
+      const same = r?.dir === "full" && r.cut_sha === day.cut.cut_sha;
+      if (same && !r.failed && r.mp4_sha) return { do: "mark_rendered" };
       if (stale()) return { do: "reconfirm_cut" };
+      if (same && r.failed) return failTo(r.failed.reason);
+      if (same) return { do: "adopt_render" }; // running, failed-awaiting-retry or finishing: the RENDERING step owns it from here
       return facts.otherRendering ? NOOP : { do: "start_render" };
+    }
     case "RENDERING":
-      if (facts.renderAlive) return now > r.started_at + (cfg.render.p95_min + cfg.render.safety_min) * MIN ? { do: "kill_render" } : NOOP;
-      if (r.exit != null && r.exit !== 0) return { do: "fail", to: "RENDER_FAILED", reason: `render exit ${r.exit}` };
-      if (r.mp4_sha) return { do: "mark_rendered" };
-      if (r.exit === 0 && facts.mp4Exists) return { do: "finish_render" };
-      // dead child, no clean exit on record (restart, crash): trust nothing it wrote, run it once more
-      if (stale()) return { do: "reconfirm_cut" };
-      return !r.restarts ? { do: "restart_render" } : { do: "fail", to: "RENDER_FAILED", reason: "render died twice" };
+      return renderStep(failTo) ?? { do: "mark_rendered" };
     case "RENDERED": {
       // a /retry time that has gone stale, or a scheduled time the poster could not be given for longer than the grace: give up, never post late
       const base = pub?.when_ms ?? day.phase_started_at; // before the upload is done there is no post time yet: the clock runs from the render

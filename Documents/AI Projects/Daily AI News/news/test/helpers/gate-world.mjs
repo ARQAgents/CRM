@@ -53,14 +53,15 @@ export async function world({ specs = SPECS4, start = "04:50", cfgOver = {}, dat
     },
     finishRender(exit = 0, d = date) {
       const j = [...jobs.values()].find((x) => x.kind === "render" && x.alive); j.alive = false; j.exit = exit;
-      if (exit === 0) writeFileSync(join(outRoot, d, "cut", `arq-daily-ai-news-${d}.mp4`), Buffer.from("fake mp4 bytes"));
+      if (exit === 0) writeFileSync(join(j.args.cutDir ?? join(outRoot, d, "cut"), `arq-daily-ai-news-${d}.mp4`), Buffer.from("fake mp4 bytes")); // the preview renders into full/, the cut's render into cut/
     },
     // synthetic Telegram updates straight into onUpdate (the wire path is covered in gate-tg.test.mjs)
     n: 1000,
     tap(gate, data, messageId, from = ME) { return gate.onUpdate({ update_id: ++w.n, callback_query: { id: `cb${w.n}`, from: { id: from, first_name: "Founder" }, message: { message_id: messageId, chat: { id: from, type: "private" } }, data } }); },
     text(gate, text, from = ME) { return gate.onUpdate({ update_id: ++w.n, message: { message_id: ++w.n, from: { id: from, first_name: "Founder" }, chat: { id: from, type: "private" }, date: Math.floor(clock.now / 1000), text } }); },
     decide(gate, i, act, storyOver = {}) { const s = w.day().stories[i]; return w.tap(gate, `v1:${act}:${s.sid6}:${s.story_sha.slice(0, 6)}:${storyOver.nonce ?? s.nonce}`, storyOver.messageId ?? s.card_msg_ids.b); },
-    tapCut(gate, act) { const c = w.day().cut; return w.tap(gate, `v1:${act}:cut:${(c.cut_sha ?? "000000").slice(0, 6)}:${c.nonce}`, c.msg_id); },
+    // There is no cut tap any more once every story is decided with enough approved (the gate cuts and renders by itself): a tap on the old button is a no-op then.
+    tapCut(gate, act) { const c = w.day().cut; if (act === "ca" && c && !c.nonce) return Promise.resolve(); return w.tap(gate, `v1:${act}:cut:${(c.cut_sha ?? "000000").slice(0, 6)}:${c.nonce}`, c.msg_id); },
     sent: () => fk.sent.map((m) => m.text),
     async close() { await fk.close(); await fp.close(); },
   };

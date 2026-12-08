@@ -5,12 +5,13 @@ import { setStory, transition } from "./state.mjs";
 // Pure handlers: (day, event, ctx) -> {day, answer, send, logs, effects}. They never touch the network or disk;
 // the gate loop applies the effects (refresh a card, hold, resend, takedown) and writes the logs.
 // ctx: {now, sched, cfg}. Every callback gets an answer. Stale or foreign taps change nothing.
+export const MAX_RERENDERS = 2;
 export const newNonce = () => randomBytes(2).toString("hex");
 const none = (day, answer = "") => ({ day, answer, send: [], logs: [], effects: [] });
 // /retry works until publish_grace_min after the day's post time (or after the failure when it never had one).
 export const retryDeadline = (day, cfg) => (day.publish?.when_ms ?? day.phase_started_at ?? 0) + cfg.schedule.publish_grace_min * 60e3;
 // A day that already got its end-of-day summary and is reopened by the founder reports its final outcome as an UPDATE.
-const reopen = (day) => ({ finalized: false, summary_sent: null, reopened: !!day.summary_sent || !!day.reopened });
+export const reopen = (day) => ({ finalized: false, summary_sent: null, reopened: !!day.summary_sent || !!day.reopened });
 const approvedOf = (day) => day.stories.filter((s) => s.status === "APPROVED");
 
 const storyLog = (day, s, event, extra = {}) => ({ event, story_id: s.id, text_sha256: s.story_sha, archive_sha256: s.archive_sha, draft_episode_sha: day.draft?.episode_sha, ...extra });
@@ -31,7 +32,9 @@ export function handleCallback(day, ev, ctx) {
   const target = { a: "APPROVED", r: "REJECTED", u: "PENDING", rq: "RED_CONFIRM_WAIT" }[p.act];
   if (!target) return none(day, "Unknown button");
   if (p.nonce !== s.nonce) return none(day, s.status === target ? `Already ${target.toLowerCase()}` : "Stale button. Send /pending.");
-  const open = p.act === "u" ? ["AWAITING_APPROVAL", "CUT_PROPOSED"] : ["AWAITING_APPROVAL"];
+  // Undo stays open until the upload starts (the gate cuts and renders by itself once every story is decided); after that only /hold stops the post.
+  const open = p.act === "u" ? ["AWAITING_APPROVAL", "CUT_PROPOSED", "CUT_APPROVED", "RENDERING", "RENDERED"] : ["AWAITING_APPROVAL"];
+  if (p.act === "u" && day.phase === "RENDERED" && (day.publish?.upload_file || day.publish?.intent_at)) return none(day, "Already uploading: use /hold to stop the post");
   if (!open.includes(day.phase)) return none(day, "Decisions are closed for today");
   if (ctx.now >= ctx.sched.expiresAt) return none(day, "Approval window closed");
 
@@ -53,9 +56,9 @@ export function handleCallback(day, ev, ctx) {
     case "u": {
       if (!["APPROVED", "REJECTED"].includes(s.status)) return none(day, "Nothing to undo");
       const r = decide1(day, s, "PENDING", ctx, ev.messageId, "undo", { reason: `was ${s.status}` });
-      if (day.phase === "CUT_PROPOSED") { // the cut is void: its button dies with the old cut id
-        r.day = transition({ ...r.day, cut: { ...day.cut, void: true, nonce: null } }, "AWAITING_APPROVAL", ctx.now);
-        r.effects.push({ type: "refresh_cut" });
+      if (day.phase !== "AWAITING_APPROVAL") { // the cut is void: its button dies with the old cut id, a render made only for it stops, a scheduled post is not possible yet
+        r.day = transition({ ...r.day, cut: { ...day.cut, void: true, nonce: null }, publish: null }, "AWAITING_APPROVAL", ctx.now);
+        r.effects.push({ type: "unwind_cut" }, { type: "refresh_cut" });
       }
       return r;
     }
@@ -119,7 +122,14 @@ function command(day, text, ctx) {
     case "/skip": {
       if (!day || day.phase === "SCHEDULED") return say(day ? "Use /hold to cancel a scheduled post." : "No day started yet.");
       if (day.phase === "RENDERED" && day.publish?.intent_at) return say("A post may already exist (it was being created). Do not /skip: check the Facebook Page and the poster, use /hold if it is still scheduled, /takedown if it is live.");
-      try { return say("Today is skipped. No post.", { day: transition(day, "SKIPPED_BY_FOUNDER", ctx.now), logs: [{ event: "skipped", reason: "/skip", draft_episode_sha: day.draft?.episode_sha }], effects: day.phase === "RENDERING" && day.render?.pid != null ? [{ type: "kill_render" }] : [] }); } catch { return say(`Cannot skip from ${day.phase}.`); }
+      try { return say("Today is skipped. No post.", { day: transition(day, "SKIPPED_BY_FOUNDER", ctx.now), logs: [{ event: "skipped", reason: "/skip", draft_episode_sha: day.draft?.episode_sha }], effects: day.render?.pid != null ? [{ type: "kill_render" }] : [] }); } catch { return say(`Cannot skip from ${day.phase}.`); }
+    }
+    case "/rerender": {
+      const reviewing = day?.phase === "AWAITING_APPROVAL" && day.render?.failed; // the preview render failed while the founder is still reviewing
+      if (day?.phase !== "RENDER_FAILED" && !reviewing) return say("No failed render to retry.");
+      if (ctx.now >= ctx.sched.expiresAt) return say("Too late: the gate day is over (23:59:59 PHT). Nothing more is rendered for it.");
+      if ((day.rerenders ?? 0) >= MAX_RERENDERS) return say(`Already re-rendered ${MAX_RERENDERS} times today. Not trying again.`);
+      return { day, answer: "", send: [], logs: [], effects: [{ type: "rerender" }] }; // the gate checks the cut on disk and answers
     }
     case "/retry": {
       if (day?.phase === "PUBLISH_UNKNOWN") return say("Not retrying: the outcome is unconfirmed and the post may be live. Check the Page, then /confirm-published or /confirm-not-published.");

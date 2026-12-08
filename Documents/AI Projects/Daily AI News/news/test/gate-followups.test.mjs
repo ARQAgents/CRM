@@ -18,8 +18,7 @@ async function approve(w, hhmm) {
   for (const i of [0, 1, 2]) await w.decide(w.make(), i, "a");
   await w.decide(w.make(), 3, "r");
   await w.make().tick();
-  await w.tapCut(w.make(), "ca");
-  assert.equal(w.day().phase, "CUT_APPROVED");
+  assert.equal(w.day().phase, "RENDERING"); // no cut tap any more: the last decision cuts and renders
 }
 
 test("1. /confirm-published and /retry reach yesterday after midnight and after 04:55", async () => {
@@ -75,8 +74,8 @@ test("2. the post time is set AFTER the upload with the real lead (12 min), what
       assert.equal(w.day().publish.when_ms, doneAt + 12 * 60e3);
       assert.equal(w.fp.posts[0].when, isoManila(doneAt + 12 * 60e3));
       assert.ok(w.day().publish.when_ms - w.clock.now >= 10 * 60e3, "at least 10 minutes between scheduling and the post");
-      const msgs = w.sent();
-      assert.ok(msgs.some((t) => t === "Render done. Uploading; it will post at about 05:57. /hold to stop."), msgs.join("|"));
+      const msgs = w.sent(); // a cut the founder has not seen comes as a video with the notice as its caption
+      assert.ok(w.fk.videos.some((v) => v.caption === "Render done. Uploading; it will post at about 05:57. /hold to stop."), w.fk.videos.map((v) => v.caption).join("|"));
       const sch = msgs.find((t) => t.startsWith("Scheduled for ")); assert.ok(sch.includes(". /hold until "), sch);
       await w.text(w.make(), "/hold"); // the founder still has time
       assert.equal(w.day().phase, "HELD"); assert.equal(w.fp.posts.length, 0);
@@ -146,24 +145,27 @@ test("4. /skip is refused in RENDERED once the create call was reached; a late R
 test("5. an approval older than render.max_age_h is asked for again, never rendered or posted by itself", async () => {
   const w = await world({ leadMin: 12 });
   try {
-    await toAwaiting(w); await approve(w, "05:10"); // the gate then goes down
+    await toAwaiting(w); await approve(w, "05:10"); // the gate then goes down and its render child dies without an exit record
+    const before = renders(w).length, d0 = w.day();
+    saveDay(dayPath(w.root, w.cfg.channel, D), { ...d0, render: { ...d0.render, pid: 99999 } });
     await tickAt(w, "12:00");
-    assert.equal(w.day().phase, "CUT_PROPOSED"); assert.equal(renders(w).length, 0);
+    assert.equal(w.day().phase, "CUT_PROPOSED"); assert.equal(renders(w).length, before);
     const msg = w.fk.sent.find((m) => m.text.startsWith("Approved at")).text;
     assert.ok(msg.startsWith("Approved at 05:10, now 12:00: still post?"), msg.slice(0, 80));
-    await tickAt(w, "12:30"); assert.equal(renders(w).length, 0, "nothing without the new tap");
+    await tickAt(w, "12:30"); assert.equal(renders(w).length, before, "nothing without the new tap");
     await w.tapCut(w.make(), "ca"); await tickAt(w, "12:31");
-    assert.equal(w.day().phase, "RENDERING"); assert.equal(renders(w).length, 1);
+    assert.equal(w.day().phase, "RENDERING"); assert.equal(renders(w).length, before + 1);
   } finally { await w.close(); }
   const w2 = await world({ leadMin: 12 });
   try { // unanswered: the normal 23:59:59 expiry still closes the day
-    await toAwaiting(w2); await approve(w2, "05:10"); await tickAt(w2, "12:00");
+    await toAwaiting(w2); await approve(w2, "05:10"); const e0 = w2.day(); saveDay(dayPath(w2.root, w2.cfg.channel, D), { ...e0, render: { ...e0.render, pid: 99999 } }); const before2 = renders(w2).length; await tickAt(w2, "12:00");
     await tickAt(w2, "23:59:58"); assert.equal(w2.day().phase, "CUT_PROPOSED");
-    await tickAt(w2, "23:59:59"); assert.equal(w2.day().phase, "EXPIRED"); assert.equal(renders(w2).length, 0);
+    await tickAt(w2, "23:59:59"); assert.equal(w2.day().phase, "EXPIRED"); assert.equal(renders(w2).length, before2);
   } finally { await w2.close(); }
   const w3 = await world({ leadMin: 12 });
   try { // 5 h 50 min is still fresh
-    await toAwaiting(w3); await approve(w3, "05:10"); await tickAt(w3, "11:00");
+    await toAwaiting(w3); await approve(w3, "05:10"); const f0 = w3.day(); saveDay(dayPath(w3.root, w3.cfg.channel, D), { ...f0, phase: "CUT_APPROVED", render: null }); // a gate that was down since the approval
+    await tickAt(w3, "11:00");
     assert.equal(w3.day().phase, "RENDERING");
   } finally { await w3.close(); }
 });

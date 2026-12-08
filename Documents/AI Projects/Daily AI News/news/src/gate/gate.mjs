@@ -1,13 +1,15 @@
-import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync, rmSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
-import { decide } from "./decide.mjs";
-import { newDay, transition, setStory, saveDay, loadDay, dayPath, isTerminal } from "./state.mjs";
+import { decide, TIMEOUT_EXIT } from "./decide.mjs";
+import { renderStageDir } from "./runner.mjs";
+import { renderDetail, healNote } from "./renderinfo.mjs";
+import { newDay, transition, setStory, saveDay, loadDay, dayPath, isTerminal, renameRetry } from "./state.mjs";
 import { buildSchedule, manilaDate, manilaParts, addDays, isoManila, pht } from "./time.mjs";
 import { appendApproval, approvalsPath, verifyLog, readApprovals } from "./approvals.mjs";
 import { authorize } from "./tg.mjs";
 import { loadDraft, initialStories, DraftChanged } from "./draft.mjs";
 import { cardA, evidenceB, keyboardB, cutMessage, keyboardC, droppedDigest, storyHash } from "./cards.mjs";
-import { handleCallback, handleText, newNonce, retryDeadline } from "./handlers.mjs";
+import { handleCallback, handleText, newNonce, retryDeadline, reopen, MAX_RERENDERS } from "./handlers.mjs";
 import { buildCut, writeCut, hashCutDir, sha256 } from "./subset.mjs";
 import { readNotes, stageInputs, editorDir } from "./editor.mjs";
 import { captionSha } from "./poster.mjs";
@@ -19,6 +21,7 @@ const EMPTY_KB = { inline_keyboard: [] };
 const MIN = 60e3;
 const HOLD_LEAD = 2 * MIN; // /hold and /takedown stop being safe this close to the post time
 const OUTAGE_ALERT_EVERY = 5 * MIN;
+const mp4Name = (date) => `arq-daily-ai-news-${date}.mp4`;
 const pickRenderPid = (d) => d?.render?.pid ?? null;
 
 // The gate: one tick loop and one update handler, serialized through a single queue (single writer).
@@ -32,7 +35,8 @@ export function createGate(deps) {
   const ledgerPath = join(dataDir, "ledger.jsonl");
   const P = {
     day: (date) => dayPath(root, cfg.channel, date), out: (date) => join(outRoot, date), cut: (date) => join(outRoot, date, "cut"),
-    mp4: (date) => join(outRoot, date, "cut", `arq-daily-ai-news-${date}.mp4`), approvals: (date) => approvalsPath(root, cfg.channel, date),
+    full: (date) => join(outRoot, date, "full"), // the preview: every story of the draft, rendered while the founder reviews
+    mp4: (date) => join(outRoot, date, "cut", mp4Name(date)), approvals: (date) => approvalsPath(root, cfg.channel, date),
   };
   let lastName = null, chain = Promise.resolve();
   const queue = (fn) => { const r = chain.then(fn); chain = r.catch(() => {}); return r; };
@@ -44,6 +48,13 @@ export function createGate(deps) {
   const quiet = async (fn, what) => { try { return await fn(); } catch (e) { log({ evt: "error", what, msg: redactErr(e.message) }); return null; } };
   const alert = async (text) => { const r = await quiet(() => say(`ALERT: ${text}`), "alert"); if (r === null && alertFallback) await quiet(async () => alertFallback(text), "alert fallback"); return r; };
   const notify = (day, prev) => { if (onPhase) Promise.resolve().then(() => onPhase(day, prev)).catch((e) => log({ evt: "error", what: "onPhase", msg: redactErr(e?.message) })); };
+  // Where the render in day.render lives: "full" = the preview of the whole draft (also after it was moved under the cut: from_full), "cut" = the render of the cut.
+  const renderDir = (day) => (day.render?.dir === "full" || day.render?.from_full ? P.full(day.date) : P.cut(day.date));
+  const mp4Of = (day) => join(day.render?.dir === "full" ? P.full(day.date) : P.cut(day.date), mp4Name(day.date));
+  const timeoutMin = cfg.render.p95_min + cfg.render.safety_min;
+  // The reason a render stopped, for the day record and for Telegram: what failed, not just "exit 1".
+  const renderReason = (day, base) => oneLine(`${base}: ${renderDetail({ exit: day.render?.exit, stageDir: renderStageDir(renderDir(day)), logPath: join(root, "logs", `render-${day.date}.log`), timeoutMin })}`, 300);
+  const rerenderHint = (day) => ((day.rerenders ?? 0) < MAX_RERENDERS && clock() < buildSchedule(day.date, cfg).expiresAt ? " Reply /rerender to try again." : "");
   // One phase change: saved, then written to the approver log.
   const go = (day, phase, patch = {}) => {
     const next = save(transition(day, phase, clock(), patch));
@@ -104,10 +115,11 @@ export function createGate(deps) {
       track("pipeline");
       f.draftReady = existsSync(join(P.out(day.date), "episode.json")) && existsSync(join(P.out(day.date), "episode.meta.json")) && hasEpisodeRows(readLedger(ledgerPath), day.date);
     }
-    if (day.phase === "RENDERING") { track("render"); f.mp4Exists = existsSync(P.mp4(day.date)); }
-    if (day.phase === "CUT_APPROVED") { // one render at a time: a neighbouring day (approved late, rendering across midnight) keeps the machine until it is done
+    // the render job (preview of the full draft during review, the cut's render after) is followed in every phase it can run in
+    if (day.phase === "RENDERING" || (["DRAFTED", "AWAITING_APPROVAL", "CUT_APPROVED"].includes(day.phase) && day.render?.pid != null)) { track("render"); f.mp4Exists = existsSync(mp4Of(day)); }
+    if (["DRAFTED", "AWAITING_APPROVAL", "CUT_APPROVED"].includes(day.phase)) { // one render at a time: a neighbouring day (approved late, rendering across midnight) keeps the machine until it is done
       const t = manilaDate(clock());
-      f.otherRendering = [addDays(t, -1), t].some((d) => { const o = d !== day.date ? loadDay(P.day(d)) : null; return o?.phase === "RENDERING" && (pickRenderPid(o) == null || runner.status(pickRenderPid(o)).alive); });
+      f.otherRendering = [addDays(t, -1), t].some((d) => { const o = d !== day.date ? loadDay(P.day(d)) : null; return !!o && !o.corrupt && (o.phase === "RENDERING" ? pickRenderPid(o) == null || runner.status(pickRenderPid(o)).alive : pickRenderPid(o) != null && runner.status(pickRenderPid(o)).alive); });
     }
     return { day, f };
   }
@@ -158,7 +170,7 @@ export function createGate(deps) {
     switch (a.do) {
       case "create_day": save(newDay({ date, channel: cfg.channel, lang: cfg.lang })); return true;
       case "create_skip": to(newDay({ date, channel: cfg.channel, lang: cfg.lang }), a.to, { reason: a.reason }); return true;
-      case "fail": to(day, a.to, { reason: a.reason }); if (a.to === "PUBLISH_FAILED") audit(date, { event: "publish_failed", reason: a.reason, cut_sha: day.cut?.cut_sha }, true); if (a.to === "PUBLISH_UNKNOWN") audit(date, { event: "publish_failed", reason: `unconfirmed: ${a.reason}`, cut_sha: day.cut?.cut_sha }, true); return true;
+      case "fail": to(day, a.to, { reason: a.to === "RENDER_FAILED" && a.reason.startsWith("render exit") ? renderReason(day, a.reason) : a.reason }); if (a.to === "PUBLISH_FAILED") audit(date, { event: "publish_failed", reason: a.reason, cut_sha: day.cut?.cut_sha }, true); if (a.to === "PUBLISH_UNKNOWN") audit(date, { event: "publish_failed", reason: `unconfirmed: ${a.reason}`, cut_sha: day.cut?.cut_sha }, true); return true;
       case "preflight": {
         const r = await preflight({ date });
         const d = { ...day, preflight: { ok: r.ok, at: now, detail: r.detail ?? null } };
@@ -201,16 +213,23 @@ export function createGate(deps) {
       case "reconfirm_cut": { // the approval is older than render.max_age_h (outage): nothing renders or posts until the founder taps again
         const was = day.cut.approved_at;
         audit(date, { event: "cut_proposed", cut_sha: day.cut.cut_sha, draft_episode_sha: day.draft.episode_sha, reason: `approval from ${pht(was)} is older than ${cfg.render.max_age_h} h at ${pht(now)}: asking again` }, true);
-        to(day, "CUT_PROPOSED", { cut: { ...day.cut, msg_id: null, nonce: newNonce(), void: false, approved_at: null, reconfirm: { approved_at: was, at: now } } });
+        const d = discardRender(day); // an unfinished render of the stale approval is dropped; the tap starts a fresh one
+        to(d, "CUT_PROPOSED", { render: null, cut: { ...day.cut, msg_id: null, nonce: newNonce(), void: false, approved_at: null, auto: false, preview: false, preview_mp4_sha: null, reconfirm: { approved_at: was, at: now } } });
         return true;
       }
       case "propose_cut": return proposeCut(day, to);
       case "send_cut": return sendCut(day);
-      case "start_render": return startRender(day, to, false);
-      case "restart_render": return startRender(day, to, true);
-      case "kill_render": runner.kill(day.render.pid); save({ ...day, render: { ...day.render, exit: 124 } }); return true;
-      case "finish_render": save({ ...day, render: { ...day.render, mp4_sha: sha256(readFileSync(P.mp4(date))) } }); return true;
-      case "mark_rendered": to(day, "RENDERED"); return true;
+      case "start_full": return startRender(day, to, "full");
+      case "start_render": return startRender(day, to, "start");
+      case "restart_render": return startRender(day, to, "restart");
+      case "retry_render": return startRender(day, to, "retry");
+      case "adopt_render": to(day, "RENDERING"); return true; // the preview of the full draft is the render of this cut: the render step takes it over
+      case "kill_render": runner.kill(day.render.pid); save({ ...day, render: { ...day.render, exit: TIMEOUT_EXIT } }); return true;
+      case "finish_render": save({ ...day, render: { ...day.render, mp4_sha: sha256(readFileSync(mp4Of(day))) } }); return true;
+      case "full_failed": return failPreview(day, renderReason(day, a.reason));
+      case "notify_failed": return notifyFailed(day);
+      case "send_video": return sendVideo(day);
+      case "mark_rendered": if (day.render.dir === "full") return promotePreview(day); to(day, "RENDERED"); return true;
       case "schedule_publish": return schedulePublish(day, to);
       case "recheck_post": return recheckPost(day, to);
       case "recheck_skipped": {
@@ -261,6 +280,14 @@ export function createGate(deps) {
       }
     }
     if (d.tg.digest_msg_id == null) { const r = await say(droppedDigest(draft.meta)); d = save({ ...d, tg: { ...d.tg, digest_msg_id: r.last } }); }
+    if (d.tg.preview_msg_id == null) { // the caption of the full draft, as it posts if every story is approved; the video follows when it is rendered
+      let text = null;
+      try {
+        const c = buildCut({ episode: draft.episode, meta: draft.meta, sourcesTxt: draft.sourcesTxt, approvedIds: d.stories.map((s) => s.id), templates, minStories: Math.min(cfg.min_approved, d.stories.length) });
+        text = `CAPTION PREVIEW (posted as is if you approve every story; a smaller cut gets its own caption):\n${clean(c.caption).trimEnd()}`;
+      } catch (e) { log({ evt: "caption_preview_failed", msg: redactErr(e.message) }); }
+      if (text) { const r = await say(text); d = save({ ...d, tg: { ...d.tg, preview_msg_id: r.last } }); }
+    }
     to(d, "AWAITING_APPROVAL");
     return true;
   }
@@ -274,6 +301,7 @@ export function createGate(deps) {
   const refreshCut = (day) => day.cut?.msg_id ? quiet(() => tg.editMarkup(chatId, day.cut.msg_id, EMPTY_KB), "refresh cut") : null;
 
   async function expire(day, reason, to) {
+    if (day.render?.pid != null) runner.kill(day.render.pid); // a render nobody can approve any more must not keep the machine
     let d = day;
     const closed = [];
     for (const s of d.stories) if (s.status === "PENDING" || s.status === "RED_CONFIRM_WAIT") { d = setStory(d, s.sid6, "REJECTED_TIMEOUT", { red_wait: null }); closed.push(s); audit(d.date, { event: "timeout", story_id: s.id, text_sha256: s.story_sha, archive_sha256: s.archive_sha, draft_episode_sha: d.draft?.episode_sha, reason }, true); }
@@ -288,16 +316,104 @@ export function createGate(deps) {
     const draft = draftOf(day);
     const approved = day.stories.filter((s) => s.status === "APPROVED");
     let cut = { nonce: newNonce(), msg_id: null, skip: true, cut_sha: null, void: false };
-    if (approved.length >= cfg.min_approved) {
-      const c = buildCut({ episode: draft.episode, meta: draft.meta, sourcesTxt: draft.sourcesTxt, approvedIds: approved.map((s) => s.id), templates, minStories: cfg.min_approved });
-      assertPostedClean(c.files);
-      rmSync(P.cut(day.date), { recursive: true, force: true });
-      writeCut(P.cut(day.date), c, day.draft.episode_sha);
-      cut = { ...cut, skip: false, cut_sha: c.cutSha, caption_sha: c.captionSha, approved_ids: approved.map((s) => s.id), words: c.words.total };
+    if (approved.length < cfg.min_approved) { // nothing to render: the skip card (Skip day / Undo) as before
+      const d = discardRender(day);
+      audit(day.date, { event: "cut_proposed", cut_sha: null, draft_episode_sha: day.draft.episode_sha, reason: "fewer than the minimum approved" }, true);
+      to(d, "CUT_PROPOSED", { cut, render: null });
+      return true;
     }
-    audit(day.date, { event: "cut_proposed", cut_sha: cut.cut_sha, draft_episode_sha: day.draft.episode_sha, reason: cut.skip ? "fewer than the minimum approved" : null }, true);
-    to(day, "CUT_PROPOSED", { cut });
+    const c = buildCut({ episode: draft.episode, meta: draft.meta, sourcesTxt: draft.sourcesTxt, approvedIds: approved.map((s) => s.id), templates, minStories: cfg.min_approved });
+    assertPostedClean(c.files);
+    rmSync(P.cut(day.date), { recursive: true, force: true });
+    writeCut(P.cut(day.date), c, day.draft.episode_sha);
+    // Every story approved and the full-draft render has the same cut: that render IS this cut's render. Otherwise (some rejected) it is moot.
+    const r = day.render, all = approved.length === day.stories.length, same = all && r?.dir === "full" && r.cut_sha === c.cutSha;
+    const d = same ? day : discardRender(day);
+    // "preview" = the founder was shown this exact video before the last decision: it posts 2 minutes after the upload instead of lead_min
+    const seen = same && !r.failed && !!r.mp4_sha && r.video?.mp4_sha === r.mp4_sha;
+    cut = { ...cut, nonce: null, skip: false, cut_sha: c.cutSha, caption_sha: c.captionSha, approved_ids: approved.map((s) => s.id), words: c.words.total, approved_at: clock(), auto: true, full_match: all, preview: seen, preview_mp4_sha: seen ? r.mp4_sha : null };
+    audit(day.date, { event: "cut_auto", cut_sha: c.cutSha, mp4_sha256: cut.preview_mp4_sha, draft_episode_sha: day.draft.episode_sha, reason: all ? (seen ? "every story approved: the video the founder watched is posted" : "every story approved: the full-draft video was not delivered yet") : `${approved.length} of ${day.stories.length} approved: the cut is rendered` }, true);
+    to(d, "CUT_APPROVED", { cut, render: same ? r : null });
     return true;
+  }
+
+  // Stops the render in day.render and throws its files away (best effort: Windows may still hold a killed child's files for a moment).
+  function discardRender(day) {
+    const r = day.render;
+    if (!r) return day;
+    if (r.pid != null) runner.kill(r.pid);
+    const dir = r.dir === "full" ? P.full(day.date) : P.cut(day.date);
+    try { rmSync(join(dir, mp4Name(day.date)), { force: true }); rmSync(renderStageDir(dir), { recursive: true, force: true }); } catch (e) { log({ evt: "discard_render_cleanup", msg: redactErr(e.message) }); }
+    return save({ ...day, render: null });
+  }
+
+  // A story decision was undone after the gate had cut: a render made only for that cut stops; the preview of the full draft goes on.
+  function unwindCut(day) {
+    const r = day.render;
+    if (!r) return day;
+    if (r.dir === "full" && !r.from_full) return day;
+    if (r.from_full) { rmSync(P.mp4(day.date), { force: true }); const { from_full, ...rest } = r; return save({ ...day, render: { ...rest, dir: "full" } }); }
+    return discardRender(day);
+  }
+
+  // The preview render (full draft) failed while the founder is still deciding: they hear it now, with the reason, not at the end of the day.
+  async function failPreview(day, reason) {
+    const d = save({ ...day, render: { ...(day.render ?? { dir: "full" }), pid: day.render?.pid ?? null, failed: { reason: oneLine(reason, 300), at: clock(), notified: false } } });
+    audit(day.date, { event: "state", reason: oneLine(`preview render failed: ${reason}`, 300), draft_episode_sha: day.draft?.episode_sha ?? null, cut_sha: day.render?.cut_sha ?? null }, true);
+    return notifyFailed(d);
+  }
+  async function notifyFailed(day) {
+    const f = day.render.failed;
+    const sent = await quiet(() => say(`The video of the full draft failed to render: ${redactErr(f.reason, 300)}. Keep reviewing: if you approve every story the render is tried again, otherwise the approved cut is rendered after your last decision.${rerenderHint(day)}`), "preview failed notice");
+    if (sent) save({ ...day, render: { ...day.render, failed: { ...f, notified: true } } });
+    return true;
+  }
+
+  // The finished preview goes to the founder as a video, after the cards (which are already out by then).
+  async function sendVideo(day) {
+    const r = day.render, file = mp4Of(day);
+    if (!existsSync(file) || sha256(readFileSync(file)) !== r.mp4_sha) { discardRender(day); return true; } // changed on disk: never show an unverified video; a new preview starts
+    const note = healNote(renderStageDir(renderDir(day)));
+    const caption = `Full draft for ${day.date}, ${day.stories.length} stories.${note ? ` (${note})` : ""}\nApprove or reject each story on the cards. If you approve every story, exactly this video is posted; otherwise the approved stories are cut and rendered again.`;
+    let m;
+    try { m = await tg.sendVideo(chatId, file, { caption }); } catch (e) { save({ ...day, render: { ...r, video_failures: (r.video_failures ?? 0) + 1 } }); throw e; }
+    save({ ...day, render: { ...r, video: { msg_id: m.last, mp4_sha: r.mp4_sha, sent_at: clock() } } });
+    audit(day.date, { event: "state", reason: `preview video sent: sha256 ${r.mp4_sha.slice(0, 12)}`, draft_episode_sha: day.draft?.episode_sha ?? null, cut_sha: r.cut_sha }, true);
+    return true;
+  }
+
+  // The full draft finished and the cut is exactly it: the video moves under the cut it is posted for (a copy, checked by sha).
+  function promotePreview(day) {
+    const r = day.render, src = mp4Of(day), dst = P.mp4(day.date), tmp = `${dst}.tmp`;
+    const bad = (why) => { go(day, "RENDER_FAILED", { reason: why }); return true; };
+    if (hashCutDir(P.cut(day.date)).cutSha !== day.cut.cut_sha || r.cut_sha !== day.cut.cut_sha) return bad("cut changed after approval; refusing to use the preview video");
+    if (!existsSync(src) || sha256(readFileSync(src)) !== r.mp4_sha) return bad("the preview video changed on disk; refusing to post it");
+    copyFileSync(src, tmp); rmSync(dst, { force: true }); renameRetry(tmp, dst);
+    if (sha256(readFileSync(dst)) !== r.mp4_sha) { rmSync(dst, { force: true }); return bad("the preview video changed while it was copied"); }
+    go(day, "RENDERED", { render: { ...r, from_full: true } });
+    return true;
+  }
+
+  // Manual /rerender: during review it restarts the failed preview; after RENDER_FAILED it re-renders the same cut, checked exactly like the first render.
+  async function rerender(day) {
+    const n = (day.rerenders ?? 0) + 1;
+    if (day.phase === "AWAITING_APPROVAL") {
+      audit(day.date, { event: "rerender", draft_episode_sha: day.draft?.episode_sha, reason: `manual re-render ${n} of ${MAX_RERENDERS} (preview)` });
+      const d = discardRender(day);
+      await quiet(() => say("Rendering the full draft again."), "rerender notice");
+      return save({ ...d, rerenders: n });
+    }
+    try {
+      if (!day.cut?.cut_sha || day.cut.skip) throw new Error("there is no cut to render");
+      const draft = draftOf(day);
+      if (hashCutDir(P.cut(day.date)).cutSha !== day.cut.cut_sha) throw new Error("the cut files changed since approval");
+      assertCutMatchesApprovals(day, draft);
+    } catch (e) { await quiet(() => say(`Not re-rendering: ${redactErr(e.message)}`), "rerender refused"); return day; }
+    audit(day.date, { event: "rerender", cut_sha: day.cut.cut_sha, draft_episode_sha: day.draft.episode_sha, reason: `manual re-render ${n} of ${MAX_RERENDERS}` });
+    try { rmSync(P.mp4(day.date), { force: true }); rmSync(renderStageDir(P.cut(day.date)), { recursive: true, force: true }); } catch { /* the new render clears its own folder */ }
+    const d = go(day, "CUT_APPROVED", { ...reopen(day), rerenders: n, render: null, reason: null });
+    await quiet(() => say(`Re-rendering the same cut (${n} of ${MAX_RERENDERS} today).`), "rerender notice");
+    return d;
   }
 
   async function sendCut(day) {
@@ -317,17 +433,42 @@ export function createGate(deps) {
     return true;
   }
 
-  async function startRender(day, to, restart) {
+  // mode: "full" = preview render of the whole draft (stays in the review phase), "start" = render of the approved cut (-> RENDERING),
+  // "restart" = the child died without a word, "retry" = one automatic re-render after a failure. restart/retry keep the folder of the record.
+  async function startRender(day, to, mode) {
     const draft = draftOf(day);
-    const approvedIds = day.cut.approved_ids;
-    const c = buildCut({ episode: draft.episode, meta: draft.meta, sourcesTxt: draft.sourcesTxt, approvedIds, templates, minStories: cfg.min_approved });
-    assertPostedClean(c.files);
-    if (c.cutSha !== day.cut.cut_sha || hashCutDir(P.cut(day.date)).cutSha !== day.cut.cut_sha) { to(day, "RENDER_FAILED", { reason: "cut changed after approval; refusing to render" }); return true; }
-    try { assertCutMatchesApprovals(day, draft); } catch (e) { to(day, "RENDER_FAILED", { reason: e.message }); await alert(`refusing to render: ${e.message}`); return true; }
-    rmSync(P.mp4(day.date), { force: true }); // never trust an mp4 a dead child may have half written
-    const d0 = restart ? save({ ...day, render: { ...day.render, pid: null, exit: null, mp4_sha: null, restarts: day.render.restarts + 1 } }) : to(day, "RENDERING", { render: { started_at: clock(), pid: null, exit: null, restarts: 0, mp4_sha: null } });
-    audit(day.date, { event: "render_start", cut_sha: day.cut.cut_sha, draft_episode_sha: day.draft.episode_sha, reason: restart ? "restart" : null }, true);
-    const { pid } = runner.start("render", { date: day.date, cutDir: P.cut(day.date), episodePath: join(P.cut(day.date), "episode.json") });
+    const full = mode === "full" || ((mode === "restart" || mode === "retry") && day.render.dir === "full");
+    const dir = full ? P.full(day.date) : P.cut(day.date);
+    let cutSha;
+    if (mode === "full") {
+      let c;
+      try {
+        const ids = day.stories.map((s) => s.id);
+        c = buildCut({ episode: draft.episode, meta: draft.meta, sourcesTxt: draft.sourcesTxt, approvedIds: ids, templates, minStories: Math.min(cfg.min_approved, ids.length) });
+        assertPostedClean(c.files);
+      } catch (e) { if (e instanceof DraftChanged) throw e; await failPreview(day, `could not build the full draft: ${e.message}`); return true; }
+      rmSync(dir, { recursive: true, force: true });
+      writeCut(dir, c, day.draft.episode_sha);
+      cutSha = c.cutSha;
+    } else if (full) {
+      cutSha = day.render.cut_sha;
+      if (hashCutDir(dir).cutSha !== cutSha) { if (["CUT_APPROVED", "RENDERING"].includes(day.phase)) { to(day, "RENDER_FAILED", { reason: "cut changed after approval; refusing to render" }); return true; } throw new DraftChanged("the full-draft cut changed on disk"); }
+      if (day.cut && !day.cut.skip) { try { assertCutMatchesApprovals(day, draft); } catch (e) { to(day, "RENDER_FAILED", { reason: e.message }); await alert(`refusing to render: ${e.message}`); return true; } }
+    } else {
+      const c = buildCut({ episode: draft.episode, meta: draft.meta, sourcesTxt: draft.sourcesTxt, approvedIds: day.cut.approved_ids, templates, minStories: cfg.min_approved });
+      assertPostedClean(c.files);
+      if (c.cutSha !== day.cut.cut_sha || hashCutDir(dir).cutSha !== day.cut.cut_sha) { to(day, "RENDER_FAILED", { reason: "cut changed after approval; refusing to render" }); return true; }
+      try { assertCutMatchesApprovals(day, draft); } catch (e) { to(day, "RENDER_FAILED", { reason: e.message }); await alert(`refusing to render: ${e.message}`); return true; }
+      cutSha = day.cut.cut_sha;
+    }
+    rmSync(join(dir, mp4Name(day.date)), { force: true }); // never trust an mp4 a dead child may have half written
+    const base = { dir: full ? "full" : "cut", cut_sha: cutSha, started_at: clock(), pid: null, exit: null, mp4_sha: null };
+    const d0 = mode === "restart" ? save({ ...day, render: { ...day.render, pid: null, exit: null, mp4_sha: null, restarts: day.render.restarts + 1 } })
+      : mode === "retry" ? save({ ...day, render: { ...day.render, ...base, retries: (day.render.retries ?? 0) + 1 } })
+      : mode === "full" ? save({ ...day, render: { ...base, restarts: 0, retries: 0 } })
+      : to(day, "RENDERING", { render: { ...base, restarts: 0, retries: 0 } });
+    audit(day.date, { event: "render_start", cut_sha: cutSha, draft_episode_sha: day.draft.episode_sha, reason: mode === "start" ? null : full && mode !== "restart" && mode !== "retry" ? "preview of the full draft" : mode }, true);
+    const { pid } = runner.start("render", { date: day.date, cutDir: dir, episodePath: join(dir, "episode.json") });
     save({ ...d0, render: { ...d0.render, pid } });
     return true;
   }
@@ -341,7 +482,10 @@ export function createGate(deps) {
     const cs = captionSha(caption);
     if (cs !== day.cut.caption_sha) return refuse("caption differs from the approved caption", "caption mismatch");
     try { assertCutMatchesApprovals(day, draftOf(day)); } catch (e) { return refuse(e.message, "approval mismatch"); }
+    if (day.cut.preview_mp4_sha && day.cut.preview_mp4_sha !== day.render.mp4_sha) return refuse("the video is not the one the founder watched");
     // The post time is set AFTER the upload: upload done + publish.lead_min (>= 10), so /hold always has the lead however slow the upload was.
+    // Exception: the founder already watched exactly this video before the last decision (cut.preview): upload done + lead_after_preview_min.
+    const lead = day.cut.preview ? (cfg.publish.lead_after_preview_min ?? 2) : cfg.publish.lead_min, keep = Math.min(10, lead);
     // A time saved by an earlier attempt is reused while it still leaves 10 minutes; if it has passed, a post made for it (the create call
     // went out and the answer was lost) is adopted, never duplicated.
     const pub0 = day.publish ?? {}, saved = pub0.when_ms ?? null;
@@ -350,15 +494,17 @@ export function createGate(deps) {
     try {
       if (!d.publish.upload_file) {
         if (!d.publish.notified_at) {
-          const est = clock() + (cfg.render.upload_min + cfg.publish.lead_min) * MIN;
-          await quiet(() => say(`${dryRun ? "DRY RUN. " : ""}Render done. Uploading; it will post at about ${clockText(est)}. /hold to stop.`), "uploading notice");
+          const est = clock() + (cfg.render.upload_min + lead) * MIN, note = healNote(renderStageDir(renderDir(day)));
+          const text = `${dryRun ? "DRY RUN. " : ""}${day.cut.preview ? "Approved video" : "Render done"}. Uploading; it will post at about ${clockText(est)}.${lead * MIN > HOLD_LEAD ? " /hold to stop." : ""}${note ? ` (${note})` : ""}`;
+          // a cut the founder has not seen comes with its video; the full draft they already watched does not need to be sent again
+          await quiet(async () => { if (day.cut.preview) return say(text); try { await tg.sendVideo(chatId, P.mp4(date), { caption: text }); } catch (e) { log({ evt: "video_send_failed", msg: redactErr(e.message) }); await say(text); } }, "uploading notice");
           d = save({ ...d, publish: { ...d.publish, notified_at: clock() } });
         }
         const file = await poster.upload(P.mp4(date), `arq-daily-ai-news-${date}.mp4`);
         d = save({ ...d, publish: { ...d.publish, upload_file: file } });
       }
       const doneAt = clock();
-      whenMs = pub0.retry_when ?? (saved != null && saved >= doneAt + 10 * MIN ? saved : doneAt + cfg.publish.lead_min * MIN);
+      whenMs = pub0.retry_when ?? (saved != null && saved >= doneAt + keep * MIN ? saved : doneAt + lead * MIN);
       if (!pub0.retry_when && saved != null && saved !== whenMs) { orphan = await poster.findLive({ whenMs: saved, captionSha: cs }); if (orphan) whenMs = saved; }
       d = save({ ...d, publish: { ...d.publish, intent_at: d.publish.intent_at ?? clock(), when_ms: whenMs } }); // from here a post may exist
       const live = orphan ?? await poster.findLive({ whenMs, captionSha: cs }); // unreachable here throws: we never POST blind
@@ -367,7 +513,7 @@ export function createGate(deps) {
     } catch (e) { save({ ...d, publish: { ...d.publish, last_error: redactErr(e.message) } }); log({ evt: "schedule_failed", msg: redactErr(e.message) }); throw e; } // the caller counts repeats and alerts
     audit(date, { event: dryRun ? "state" : "scheduled", cut_sha: day.cut.cut_sha, draft_episode_sha: day.draft.episode_sha, reason: `${dryRun ? "dry-run-day: would schedule " : ""}post ${d.publish.post_id} for ${isoManila(whenMs)}` }, true);
     to(d, "SCHEDULED");
-    await quiet(() => say(`${dryRun ? "DRY RUN, nothing is really scheduled. Would be scheduled" : "Scheduled"} for ${clockText(whenMs)}. /hold until ${clockText(whenMs - HOLD_LEAD)}. Post id ${d.publish.post_id}.`), "scheduled notice");
+    await quiet(() => say(`${dryRun ? "DRY RUN, nothing is really scheduled. Would be scheduled" : "Scheduled"} for ${clockText(whenMs)}.${whenMs - HOLD_LEAD > clock() ? ` /hold until ${clockText(whenMs - HOLD_LEAD)}.` : ""} Post id ${d.publish.post_id}.`), "scheduled notice");
     return true;
   }
 
@@ -462,7 +608,7 @@ export function createGate(deps) {
       PUBLISHED: `PUBLISHED ${day.date}. Post ${day.publish?.post_id}${day.publish?.result ? ` ${redactErr(JSON.stringify(day.publish.result), 300)}` : ""}`,
       EXPIRED: invalid ? `No publish today${why}. Nothing was posted.` : `No publish today (timeout)${why}. Nothing was posted.`, SKIPPED_BY_FOUNDER: "Today is skipped. Nothing was posted.",
       SKIPPED_PREFLIGHT: `No publish today: ${day.reason}`, SKIPPED_PIPELINE: `No publish today: pipeline ${day.reason ?? "failed"}`, SKIPPED_MISSED_START: `No publish today: gate did not start by ${cfg.schedule.start_not_after} (${day.reason}).`,
-      RENDER_FAILED: `No publish today: render failed${why}.`, PUBLISH_FAILED: `PUBLISH FAILED${why}. /retry works for ${cfg.schedule.publish_grace_min} min after the scheduled time.`, HELD: dryRun && String(day.reason).startsWith("dry-run") ? `DRY RUN COMPLETE for ${day.date}. Everything ran, nothing was posted, the approved stories are free again.` : "Held. The scheduled post was cancelled.", TAKEN_DOWN: "Day marked TAKEN_DOWN.",
+      RENDER_FAILED: `No publish today: render failed${why}.${String(day.reason).startsWith("render ") ? rerenderHint(day) : ""}`, PUBLISH_FAILED: `PUBLISH FAILED${why}. /retry works for ${cfg.schedule.publish_grace_min} min after the scheduled time.`, HELD: dryRun && String(day.reason).startsWith("dry-run") ? `DRY RUN COMPLETE for ${day.date}. Everything ran, nothing was posted, the approved stories are free again.` : "Held. The scheduled post was cancelled.", TAKEN_DOWN: "Day marked TAKEN_DOWN.",
       PUBLISH_UNKNOWN: `PUBLISH STATUS UNKNOWN${why}. The post MAY BE LIVE. Check the Facebook Page now, then send /confirm-published or /confirm-not-published. /retry is refused until you do.`,
     }[day.phase] ?? day.phase;
     await say(`${msg}${head}`);
@@ -488,7 +634,7 @@ export function createGate(deps) {
   // /retry to whichever of yesterday/today is in the state they act on (both qualify: the founder must add the date, /retry 2026-12-07); other
   // commands to yesterday while it is still in flight or inside its retry window, otherwise to today (or yesterday if today has not started).
   const IN_FLIGHT = ["CUT_APPROVED", "RENDERING", "RENDERED", "SCHEDULED"];
-  const ACTS_ON = { "/confirm-published": "PUBLISH_UNKNOWN", "/confirm-not-published": "PUBLISH_UNKNOWN", "/retry": "PUBLISH_FAILED" };
+  const ACTS_ON = { "/confirm-published": "PUBLISH_UNKNOWN", "/confirm-not-published": "PUBLISH_UNKNOWN", "/retry": "PUBLISH_FAILED", "/rerender": "RENDER_FAILED" };
   const isDate = (x) => typeof x === "string" && x.length === 10 && !Number.isNaN(Date.parse(`${x}T00:00:00Z`));
   function route(ev, today) {
     const t = loadDay(P.day(today)), y = loadDay(P.day(addDays(today, -1)));
@@ -508,7 +654,8 @@ export function createGate(deps) {
     const want = ACTS_ON[cmd];
     if (want) {
       if (isDate(arg)) return { day: loadDay(P.day(arg)) }; // the founder named the day
-      const cand = [y, t].filter((d) => live(d) && d.phase === want && (cmd !== "/retry" || ev.now < retryDeadline(d, cfg)));
+      const matches = (d) => d.phase === want || (cmd === "/rerender" && d.phase === "AWAITING_APPROVAL" && d.render?.failed); // a preview that failed during review can be restarted too
+      const cand = [y, t].filter((d) => live(d) && matches(d) && (cmd !== "/retry" || ev.now < retryDeadline(d, cfg)));
       if (cand.length > 1) return { ambiguous: `Both ${cand[0].date} and ${cand[1].date} are waiting (${want}). Send ${cmd} YYYY-MM-DD with the date you mean.` };
       if (cand.length === 1) return { day: cand[0] };
     }
@@ -554,6 +701,8 @@ export function createGate(deps) {
       case "resend_pending": return resendPending(day);
       case "hold": return hold(day);
       case "kill_render": if (day.render?.pid != null) runner.kill(day.render.pid); return day;
+      case "unwind_cut": return unwindCut(day);
+      case "rerender": return rerender(day);
       case "takedown": await takedown(e.date, e.reason); return day;
     }
     return day;

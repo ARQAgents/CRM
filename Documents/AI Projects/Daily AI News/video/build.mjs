@@ -7,6 +7,7 @@ import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execSync, execFileSync } from "node:child_process";
 import { validateEpisode } from "./validate.mjs";
+import { MAX_HEAL, newestReport, planHeal, applyHeal, describeFailure } from "./heal.mjs";
 import { W, H, introScene, storyScene, bridgeScene, outroScene, captionsScene, backdropScene, chromeScene } from "./templates.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -124,7 +125,28 @@ writeFileSync(join(OUT, "meta.json"), JSON.stringify({ id: `arq-news-${ep.date}`
 console.log(`  project: ${OUT}  (${TOTAL}s, ${blocks.length} scenes, ${caps.length} sentences)`);
 
 if (flags.has("--render")) {
-  execSync(`${HF} check`, { cwd: OUT, stdio: "inherit", env: HF_ENV });
+  // Check, and heal what is safely healable (text overflowing its box) up to MAX_HEAL times. Exit 3 = the check itself failed
+  // (check-failed.json says why); any other failure stays exit 1 so the gate can tell a bad composition from a flaky render.
+  rmSync(join(OUT, "check-failed.json"), { force: true }); rmSync(join(OUT, "heal.json"), { force: true });
+  const healed = [];
+  for (let pass = 0; ; pass++) {
+    const since = Date.now() - 1000;
+    try { execSync(`${HF} check`, { cwd: OUT, stdio: "inherit", env: HF_ENV }); break; } catch (e) {
+      const report = newestReport(OUT, since);
+      if (!report) throw e; // no report: the tool itself died, not the composition
+      const plan = pass < MAX_HEAL ? planHeal(report, OUT) : { ok: false, why: `still failing after ${MAX_HEAL} heal passes` };
+      if (!plan.ok) {
+        const summary = describeFailure(report);
+        writeFileSync(join(OUT, "check-failed.json"), JSON.stringify({ summary, why: plan.why, healed }, null, 2));
+        console.error(`  check failed: ${summary} (${plan.why})`);
+        process.exit(3);
+      }
+      applyHeal(plan.fixes);
+      healed.push(...plan.fixes.map(({ file, ...x }) => ({ ...x, pass: pass + 1 })));
+      writeFileSync(join(OUT, "heal.json"), JSON.stringify({ fixes: healed }, null, 2));
+      console.log(`  heal pass ${pass + 1}: ${plan.fixes.map((x) => `${x.selector} ${x.from ? `${x.from}->${x.to}px` : `zoom ${x.zoom}`}`).join(", ")}`);
+    }
+  }
   const raw = join(OUT, "render.raw.mp4"), final = join(OUT, `arq-daily-ai-news-${ep.date}.mp4`);
   execSync(`${HF} render --output "${raw}"`, { cwd: OUT, stdio: "inherit", env: HF_ENV });
   // The render mix lands around -19.5 LUFS; bring it to social loudness (-16 LUFS, -1.5 dBTP) without touching the picture.
