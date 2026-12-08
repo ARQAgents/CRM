@@ -130,8 +130,7 @@ export function createGate(deps) {
       const today = manilaDate(clock());
       for (const date of [addDays(today, -1), today]) { await advance(date); await summarize(date); }
     });
-    while (background.size) await Promise.allSettled([...background]); // uploads started by this tick: waited for here, never inside the queue
-  };
+  }; // uploads started by a tick run on in the background: only drain() (shutdown, tests) waits for them
 
   const failures = new Map();
   async function advance(date) {
@@ -398,7 +397,12 @@ export function createGate(deps) {
   // Work that talks to Telegram for a long time (a video upload) runs OUTSIDE the gate queue, so taps and /hold never wait behind it; its result is
   // applied inside the queue afterwards. tick() waits for these, the queue does not.
   const background = new Set(), uploading = new Set();
-  const inBackground = (p) => { background.add(p); p.finally(() => background.delete(p)); return p; };
+  // Nothing started here may end as an unhandled rejection (the daemon shuts down on those): every failure is logged and alerted.
+  const inBackground = (p, what) => {
+    const q = p.catch(async (e) => { log({ evt: "background_failed", what, msg: redactErr(e?.message) }); await alert(`${what} failed: ${redactErr(e?.message)}`); }).finally(() => background.delete(q));
+    background.add(q);
+    return q;
+  };
 
   // The finished preview goes to the founder as a video, after the cards (which are already out by then). One attempt per tick, 3 tries in all.
   function sendVideo(day) {
@@ -412,10 +416,8 @@ export function createGate(deps) {
     inBackground((async () => {
       let m = null, err = null;
       try { m = await tg.sendVideo(chatId, file, { caption }); } catch (e) { err = e; }
-      uploading.delete(key);
-      await queue(() => applyVideo(day.date, sha, minS, m, err));
-    })());
-    return false;
+      try { await queue(() => applyVideo(day.date, sha, minS, m, err)); } finally { uploading.delete(key); } // free for another try only once the result is recorded
+    })(), "sending the video of the full draft");
   }
   async function applyVideo(date, sha, minS, m, err) {
     const d = loadDay(P.day(date)), r = d?.render;
@@ -513,7 +515,7 @@ export function createGate(deps) {
     }
     rmSync(join(dir, mp4Name(day.date)), { force: true }); // never trust an mp4 a dead child may have half written
     const base = { dir: full ? "full" : "cut", cut_sha: cutSha, started_at: clock(), pid: null, exit: null, mp4_sha: null };
-    const d0 = mode === "restart" ? save({ ...day, render: { ...day.render, pid: null, exit: null, mp4_sha: null, restarts: day.render.restarts + 1 } })
+    const d0 = mode === "restart" ? save({ ...day, auto_retries: (day.auto_retries ?? 0) + 1, render: { ...day.render, pid: null, exit: null, mp4_sha: null, restarts: (day.render.restarts ?? 0) + 1 } }) // a restart is the day's one automatic re-run too
       : mode === "retry" ? save({ ...day, auto_retries: (day.auto_retries ?? 0) + 1, render: { ...day.render, ...base } }) // one automatic retry per DAY, whatever /rerender did
       : mode === "full" ? save({ ...day, render: { ...base, words: fullWords, restarts: 0 } })
       : to(day, "RENDERING", { render: { ...base, restarts: 0 } });
@@ -541,7 +543,7 @@ export function createGate(deps) {
     // went out and the answer was lost) is adopted, never duplicated.
     const pub0 = day.publish ?? {}, saved = pub0.when_ms ?? null;
     let d = save({ ...day, publish: { ...pub0, caption_sha: cs, upload_file: pub0.upload_file ?? null, post_id: null, recheck_at: null, last_poll_at: null, last_error: null } });
-    let whenMs, orphan = null, rejected = null;
+    let whenMs, orphan = null, rejected = null, unclear = null;
     try {
       if (!d.publish.upload_file) {
         if (!d.publish.notified_at) {
@@ -549,7 +551,7 @@ export function createGate(deps) {
           const text = `${dryRun ? "DRY RUN. " : ""}${day.cut.preview ? "Posting the full-draft video" : "Render done"}. Uploading; it will post at about ${clockText(est)}. /hold to stop.${note ? ` (${note})` : ""}`;
           await quiet(() => say(text), "uploading notice");
           // a cut that is not the video delivered with the cards comes with its own video, sent in the background (never inside the queue)
-          if (!day.cut.preview) inBackground(tg.sendVideo(chatId, P.mp4(date), { caption: `The video that will post.${note ? ` (${note})` : ""}` }).catch((e) => log({ evt: "video_send_failed", date, msg: redactErr(e.message) })));
+          if (!day.cut.preview) inBackground(tg.sendVideo(chatId, P.mp4(date), { caption: `The video that will post.${note ? ` (${note})` : ""}` }).catch((e) => log({ evt: "video_send_failed", date, msg: redactErr(e.message) })), "sending the video of the cut");
           d = save({ ...d, publish: { ...d.publish, notified_at: clock() } });
         }
         const file = await poster.upload(P.mp4(date), mp4Name(date)); // not moved out of the queue: one intent -> effect -> result chain over loopback
@@ -563,15 +565,29 @@ export function createGate(deps) {
       let post = live;
       if (!post) {
         // A 4xx answer to the create call proves nothing was created: PUBLISH_FAILED (/retry works). A timeout, 5xx or dropped connection may hide a post: it stays unknown.
-        try { post = await poster.createPost({ caption, file: d.publish.upload_file, page: cfg.poster.page_id, when: isoManila(whenMs) }); } catch (e) { if (e instanceof PosterError && e.status >= 400 && e.status < 500) rejected = e; else throw e; }
+        try { post = await poster.createPost({ caption, file: d.publish.upload_file, page: cfg.poster.page_id, when: isoManila(whenMs) }); } catch (e) {
+          if (e instanceof PosterError && e.status >= 400 && e.status < 500) rejected = e;
+          else {
+            // The request may have reached the poster: look at once, never POST again. Found -> adopt it. Not found, or the poster cannot be asked -> UNKNOWN, the founder decides.
+            let found = null;
+            try { found = await poster.findLive({ whenMs, captionSha: cs }); } catch { /* cannot be asked */ }
+            if (found) { post = found; d = { ...d, publish: { ...d.publish, adopted_after_error: redactErr(e.message) } }; } else unclear = e;
+          }
+        }
       }
-      if (!rejected) d = { ...d, publish: { ...d.publish, post_id: post.id, adopted: !!live } };
+      if (!rejected && !unclear) d = { ...d, publish: { ...d.publish, post_id: post.id, adopted: !!live } };
     } catch (e) { save({ ...d, publish: { ...d.publish, last_error: redactErr(e.message) } }); log({ evt: "schedule_failed", msg: redactErr(e.message) }); throw e; } // the caller counts repeats and alerts
     if (rejected) {
       const reason = `the poster refused the post (${redactErr(rejected.message)}); nothing was created`;
       audit(date, { event: "publish_failed", reason, cut_sha: day.cut.cut_sha, mp4_sha256: day.render.mp4_sha }, true);
       to(d, "PUBLISH_FAILED", { reason, publish: { ...d.publish, post_id: null, last_error: redactErr(rejected.message) } });
       return true;
+    }
+    if (unclear) {
+      const reason = `the create call failed (${redactErr(unclear.message)}) and the poster does not list the post; it may still exist`;
+      audit(date, { event: "publish_failed", reason: `unconfirmed: ${reason}`, cut_sha: day.cut.cut_sha, mp4_sha256: day.render.mp4_sha }, true);
+      to(d, "PUBLISH_UNKNOWN", { reason, publish: { ...d.publish, last_error: redactErr(unclear.message) } });
+      return true; // no new POST: /confirm-published or /confirm-not-published (then /retry) decides
     }
     const ev = day.cut.evidence ?? {};
     audit(date, { event: dryRun ? "state" : "scheduled", cut_sha: day.cut.cut_sha, mp4_sha256: day.render.mp4_sha, caption_sha256: cs, video_delivered_at: iso(ev.video_delivered_at), last_decision_at: iso(ev.last_decision_at), scheduled_for: isoManila(whenMs), draft_episode_sha: day.draft.episode_sha, reason: `${dryRun ? "dry-run-day: would schedule " : ""}post ${d.publish.post_id} for ${isoManila(whenMs)}; ${day.cut.preview ? `lead ${lead} min` : `lead ${lead} min (the 12-minute path)`}` }, true);
@@ -687,7 +703,7 @@ export function createGate(deps) {
     if (!day || day.corrupt || day.summary_sent || !isTerminal(day) || !day.finalized) return;
     // the day's last log record hash goes out with the summary: a copy outside this machine that a later edit of the log cannot match
     const v = verifyLog(P.approvals(date));
-    const anchor = v.ok ? ` Approver log: ${v.lines} lines, final hash ${v.head}.` : ` Approver log DAMAGED at line ${v.line}.`;
+    const anchor = v.ok ? ` Approver log: ${v.lines} lines, final hash ${v.head}.` : v.reason === "no log file" ? " Approver log: 0 lines." : ` Approver log DAMAGED at line ${v.line}.`; // a day skipped before any decision has no log: that is not damage
     const line = oneLine(summary(day, { update: !!day.reopened }), 600) + anchor;
     log({ evt: "summary", date, line });
     await quiet(() => say(line), "summary");
@@ -852,5 +868,5 @@ export function createGate(deps) {
     await say(`Takedown recorded for ${date}: ${ids.length} stories, ${n} ledger rows blocked, ${phaseNote}. The archive is kept. Now: confirm the post is gone from the Facebook Page, then see docs/takedown-runbook.md.`);
   }
 
-  return { tick, onUpdate, drain: async () => { await chain; await Promise.allSettled([...background]); }, paths: P, _advance: (date) => queue(() => advance(date)) };
+  return { tick, onUpdate, drain: async () => { do { await chain; await Promise.allSettled([...background]); } while (background.size); }, paths: P, _advance: (date) => queue(() => advance(date)) };
 }

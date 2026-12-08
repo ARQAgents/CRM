@@ -221,10 +221,9 @@ test("acc 8: poster failure modes: unreachable never POSTs blind; lost response 
     w.fp.down = false;
     w.failPoster = "after_create"; // the POST succeeds but the gate never sees the response
     await tickAt(w, "05:22");
-    assert.equal(w.fp.postCount, 1); assert.equal(w.day().phase, "RENDERED");
+    assert.equal(w.fp.postCount, 1); assert.equal(w.day().phase, "SCHEDULED", "the poster is asked at once: the live post is adopted");
     await tickAt(w, "05:23");
-    assert.equal(w.fp.postCount, 1, "the live post is adopted, not duplicated");
-    assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.day().publish.adopted, true);
+    assert.equal(w.fp.postCount, 1, "adopted, not duplicated"); assert.ok(w.day().publish.adopted_after_error);
     // /hold
     await w.text(w.make(), "/hold");
     assert.equal(w.day().phase, "HELD"); assert.equal(w.fp.posts.length, 0);

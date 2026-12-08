@@ -2,7 +2,7 @@
 // Branches of the last decision, undo, story change, and the closed loop for render failures (retry once, /rerender, clear messages).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, writeFileSync, mkdirSync, truncateSync, existsSync } from "node:fs";
+import { appendFileSync, writeFileSync, mkdirSync, truncateSync, existsSync, renameSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { world, tickAt, D, at } from "./helpers/gate-world.mjs";
 import { loadGateCfg } from "./helpers/gate-cfg.mjs";
@@ -569,8 +569,14 @@ test("2: a 4xx answer to the create call is a definite refusal -> PUBLISH_FAILED
   try {
     await toAwaiting(w2); await decideAll(w2, THREE, "05:10");
     w2.fp.createStatus = 500; w2.finishRender(0); await tickAt(w2, "05:20");
-    assert.equal(w2.day().phase, "RENDERED", "a server error proves nothing: the post may exist"); assert.ok(w2.day().publish.intent_at);
-    await tickAt(w2, "06:40"); assert.equal(w2.day().phase, "PUBLISH_UNKNOWN");
+    const creates = () => w2.fp.calls.filter((c) => c === "POST /api/post").length;
+    assert.equal(w2.day().phase, "PUBLISH_UNKNOWN", "a server error proves nothing: the post may exist; the poster does not list it, so the founder decides"); assert.equal(creates(), 1);
+    for (const t of ["05:21", "05:22", "05:25"]) await tickAt(w2, t);
+    assert.equal(creates(), 1, "no second POST on later ticks");
+    w2.fp.createStatus = 0; await w2.text(w2.make(), "/retry"); assert.match(w2.sent().at(-1), /Not retrying: the outcome is unconfirmed/);
+    await w2.text(w2.make(), "/confirm-not-published"); assert.equal(w2.day().phase, "PUBLISH_FAILED");
+    await w2.text(w2.make(), "/retry"); await tickAt(w2, "05:26");
+    assert.equal(w2.day().phase, "SCHEDULED"); assert.equal(creates(), 2, "only after the founder said it does not exist");
   } finally { await w2.close(); }
 });
 
@@ -602,16 +608,17 @@ test("5: a video upload never blocks the gate: a tap and /status are answered wh
   try {
     await toAwaiting(w); w.finishRender(0); w.fk.videoDelay = 400;
     const g = w.make(); w.clock.set("05:05");
-    const tick = g.tick();
+    const tick = g.rawTick();
     await new Promise((r) => setTimeout(r, 120)); // the upload is in flight
     assert.equal(w.fk.videos.length, 0);
     const t0 = Date.now(); await w.decide(g, 0, "a"); await w.text(g, "/status");
     assert.ok(Date.now() - t0 < 300, "answered without waiting for the upload");
     assert.equal(w.day().stories[0].status, "APPROVED");
-    await tick;
+    await tick; assert.equal(w.fk.videos.length, 0, "tick() returned while the upload was still going");
+    await g.drain();
     assert.equal(w.fk.videos.length, 1); assert.ok(w.day().render.video.msg_id, "the result was applied after the upload");
     assert.equal(w.day().stories[0].status, "APPROVED", "the tap made in between survived the late write");
-    await g.tick(); assert.equal(w.fk.videos.length, 1, "never twice");
+    await g.rawTick(); await g.drain(); assert.equal(w.fk.videos.length, 1, "never twice");
   } finally { await w.close(); }
   const { videoTimeoutMs } = await import("../src/gate/tg.mjs");
   assert.equal(videoTimeoutMs(1), 70e3); assert.equal(videoTimeoutMs(17 * 1048576), 230e3); assert.equal(videoTimeoutMs(48 * 1048576), 300e3, "capped");
@@ -751,5 +758,92 @@ test("15/16/17: the log and the Telegram texts state facts only (nothing claims 
     for (const f of ["cut_sha", "mp4_sha256", "caption_sha256", "gate_version", "video_delivered_at", "last_decision_at"]) assert.ok(ca[f], `cut_auto.${f}`);
     for (const f of ["cut_sha", "mp4_sha256", "caption_sha256", "gate_version", "video_delivered_at", "last_decision_at", "scheduled_for"]) assert.ok(sch[f], `scheduled.${f}`);
     assert.equal(sch.mp4_sha256, ca.mp4_sha256); assert.equal(sch.cut_sha, ca.cut_sha);
+  } finally { await w.close(); }
+});
+
+// ---------- second review round ----------
+
+test("2: an error in the background upload path never becomes an unhandled rejection; the founder is alerted and the gate keeps running", async () => {
+  const seen = []; const onRej = (e) => seen.push(e); process.on("unhandledRejection", onRej);
+  const w = await world({ leadMin: 12 });
+  try {
+    await toAwaiting(w); w.finishRender(0);
+    const log = approvalsPath(w.root, w.cfg.channel, D); // the approver log can no longer be written: applyVideo throws after recording the result
+    renameSync(log, `${log}.moved`); mkdirSync(log);
+    const g = w.make(); w.clock.set("05:05");
+    await g.rawTick(); await g.drain(); await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(seen, [], "nothing unhandled");
+    assert.ok(w.sent().some((t) => t.startsWith("ALERT: sending the video of the full draft failed")), "alerted");
+    await g.rawTick(); await g.drain(); // still alive: the next tick runs
+    assert.equal(w.day().phase, "AWAITING_APPROVAL");
+  } finally { process.off("unhandledRejection", onRej); await w.close(); }
+});
+
+test("3: the typed APPROVE RED is refused when this day has no preview render (another day's render holds the machine), unless the preview failed or its upload failed 3 times", async () => {
+  const red = [{ region: "global", red: true }, { region: "global" }, { region: "ph" }, { region: "ph" }];
+  const w = await world({ leadMin: 12, specs: red });
+  try {
+    const yesterday = "2026-12-06", { pid } = w.runner.start("render", { date: yesterday });
+    saveDay(dayPath(w.root, w.cfg.channel, yesterday), { ...newDay({ date: yesterday, channel: w.cfg.channel, lang: "en" }), phase: "RENDERING", render: { pid, started_at: at("04:30"), exit: null, restarts: 0, mp4_sha: null } });
+    await tickAt(w, "04:55"); await tickAt(w, "05:00"); w.finishPipeline(0); await tickAt(w, "05:03");
+    assert.equal(w.day().phase, "AWAITING_APPROVAL"); assert.equal(w.day().render, null, "no preview: the machine is busy");
+    await w.decide(w.make(), 0, "rq"); await w.text(w.make(), `APPROVE RED ${w.day().stories[0].sid6}`);
+    assert.equal(w.day().stories[0].status, "RED_CONFIRM_WAIT"); assert.match(w.sent().at(-1), /has not started rendering yet/);
+    const d = w.day(); saveDay(dayPath(w.root, w.cfg.channel, D), { ...d, render: { dir: "full", failed: { reason: "render exit 1", notified: true } } });
+    await w.text(w.make(), `APPROVE RED ${w.day().stories[0].sid6}`);
+    assert.equal(w.day().stories[0].status, "APPROVED", "a failed preview will not deliver a video");
+  } finally { await w.close(); }
+});
+
+test("4: a restart after a crash and a later exit 1 share the day's single automatic re-run: RENDER_FAILED, no retry", async () => {
+  const w = await world({ leadMin: 12 });
+  try {
+    await toAwaiting(w); await decideAll(w, THREE, "05:10");
+    const d = w.day(); w.runner.kill(d.render.pid); saveDay(dayPath(w.root, w.cfg.channel, D), { ...d, render: { ...d.render, pid: 99999 } }); // the child died without an exit record
+    await tickAt(w, "05:12");
+    assert.equal(renders(w).length, 3, "restarted once"); assert.equal(w.day().auto_retries, 1);
+    w.finishRender(1); await tickAt(w, "05:13"); await tickAt(w, "05:14");
+    assert.equal(w.day().phase, "RENDER_FAILED"); assert.equal(renders(w).length, 3, "no retry after the restart");
+  } finally { await w.close(); }
+  const w2 = await world({ leadMin: 12 }); // and the other way round
+  try {
+    await toAwaiting(w2); await decideAll(w2, THREE, "05:10");
+    w2.finishRender(1); await tickAt(w2, "05:11"); assert.equal(w2.day().auto_retries, 1);
+    const d = w2.day(); saveDay(dayPath(w2.root, w2.cfg.channel, D), { ...d, render: { ...d.render, pid: 99999 } });
+    await tickAt(w2, "05:12"); await tickAt(w2, "05:13");
+    assert.equal(w2.day().phase, "RENDER_FAILED"); assert.equal(w2.day().reason, "render died twice");
+  } finally { await w2.close(); }
+});
+
+test("5: a day closed before any decision has no approver log: the summary says 0 lines, not DAMAGED", async () => {
+  const w = await world({ leadMin: 12 }); w.withSummary = true;
+  try {
+    saveDay(dayPath(w.root, w.cfg.channel, D), { ...newDay({ date: D, channel: w.cfg.channel, lang: "en" }), phase: "SKIPPED_PREFLIGHT", reason: "preflight failed: poster down", finalized: true }); // no decision was ever logged
+    await tickAt(w, "05:10");
+    const sum = w.sent().find((t) => t.startsWith(`SUMMARY ${D}`));
+    assert.ok(sum && sum.endsWith("Approver log: 0 lines."), sum); assert.ok(!sum.includes("DAMAGED"));
+  } finally { await w.close(); }
+});
+
+test("6: a second sendVideo cannot start until the first one's result is recorded", async () => {
+  const w = await world({ leadMin: 12 });
+  try {
+    await toAwaiting(w); w.finishRender(0); w.fk.videoDelay = 250; w.clock.set("05:05");
+    const g = w.make(), g2 = w.make();
+    await g.rawTick(); await new Promise((r) => setTimeout(r, 60));
+    await g.rawTick(); await g.rawTick(); // the upload is in flight: nothing new starts
+    await g.drain();
+    assert.equal(w.fk.videos.length, 1);
+    void g2;
+  } finally { await w.close(); }
+});
+
+test("8: the delivery time in the red-approval reply is in PHT", async () => {
+  const red = [{ region: "global", red: true }, { region: "global" }, { region: "ph" }, { region: "ph" }];
+  const w = await world({ leadMin: 12, specs: red });
+  try {
+    await toAwaiting(w); put(w, "full", "assets/voice.captions.json", VOICE); w.finishRender(0); await tickAt(w, "05:04");
+    await w.decide(w.make(), 0, "rq"); w.clock.set("05:05"); await w.text(w.make(), `APPROVE RED ${w.day().stories[0].sid6}`);
+    assert.match(w.sent().at(-1), /^The video of the full draft was delivered at 05:04:00 PHT\./);
   } finally { await w.close(); }
 });

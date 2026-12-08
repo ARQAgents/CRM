@@ -43,7 +43,7 @@ export function decide(day, now, cfg, facts = {}) {
     if (r.exit === 0 && facts.mp4Exists) return { do: "finish_render" };
     // dead child, no clean exit on record (restart, crash): trust nothing it wrote, run it once more
     if (stale()) return { do: "reconfirm_cut" };
-    return !r.restarts ? { do: "restart_render" } : failTo("render died twice");
+    return !r.restarts && !day.auto_retries ? { do: "restart_render" } : failTo("render died twice");
   };
   const failTo = (reason) => ({ do: "fail", to: "RENDER_FAILED", reason });
   // review is open: keep the preview render of the full draft moving, tell the founder when it fails, send the video when it is done
