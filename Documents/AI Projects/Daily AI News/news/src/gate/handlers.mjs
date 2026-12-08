@@ -6,6 +6,19 @@ import { setStory, transition } from "./state.mjs";
 // the gate loop applies the effects (refresh a card, hold, resend, takedown) and writes the logs.
 // ctx: {now, sched, cfg}. Every callback gets an answer. Stale or foreign taps change nothing.
 export const MAX_RERENDERS = 2;
+// /hold and /takedown stop being safe this close to the post time: 1 minute when the video was delivered long before the last decision (cut.preview), else 2.
+export const holdLeadMs = (day) => (day?.cut?.preview ? 60e3 : 120e3);
+// A red story is approved by typing, after the video of the full draft is out and its length + 15 s have passed since it was delivered.
+// Returns the reply to give, or null when the typed approval may go ahead (also when the video never arrives: it then takes the 12-minute path).
+export function redVideoGate(day, now) {
+  const r = day?.render;
+  if (r?.dir !== "full") return null;
+  if (r.video) {
+    const open = r.video.sent_at + (r.video.min_s ?? 0) * 1000;
+    return now < open ? `The video of the full draft was delivered at ${new Date(r.video.sent_at).toISOString().slice(11, 19)} UTC. This approval opens ${Math.ceil((open - now) / 1000)} s from now (its length + 15 s). Open the video, then type the same text again.` : null;
+  }
+  return !r.failed && (r.video_failures ?? 0) < 3 ? "The video of the full draft is still rendering. Open it when it arrives, then type the same text again." : null;
+}
 export const newNonce = () => randomBytes(2).toString("hex");
 const none = (day, answer = "") => ({ day, answer, send: [], logs: [], effects: [] });
 // /retry works until publish_grace_min after the day's post time (or after the failure when it never had one).
@@ -91,6 +104,8 @@ export function handleText(day, ev, ctx) {
   const reject = (why, say) => ({ day, answer: "", send: [{ text: say }], logs: [{ ...base, result: why }], effects: [] });
   const m = RED_RE.exec(ev.text); // exact: no trim, no case folding
   if (!m || m[1] !== waiting.sid6) return reject(m ? "wrong_story" : "mismatch", `Not matched. Type exactly: APPROVE RED ${waiting.sid6}`);
+  const gateReply = redVideoGate(day, ctx.now);
+  if (gateReply) return reject("video_first", gateReply);
   const r = waiting.red_wait;
   // Both timestamps must come from Telegram's clock: the typed message's date against the date of our request message.
   // (Fallback to the local clock only when the request's Telegram date was not recorded.)
@@ -117,7 +132,7 @@ function command(day, text, ctx) {
       if (day?.phase === "RENDERED" && !day.publish?.intent_at) return say("Held before anything was posted. Day skipped.", { day: transition(day, "SKIPPED_BY_FOUNDER", ctx.now), logs: [{ event: "hold", reason: "/hold before the post was created", draft_episode_sha: day.draft?.episode_sha, cut_sha: day.cut?.cut_sha }] });
       if (day?.phase === "RENDERED") return say("A post may already exist (it is being created). Check the Facebook Page and the poster; /takedown if it is live.");
       if (day?.phase !== "SCHEDULED") return say("Nothing is scheduled.");
-      if (ctx.now >= day.publish.when_ms - 120e3) return say("Too late to cancel safely: the post goes live within 2 minutes (or already has). Delete it on the Facebook Page yourself and check it.");
+      if (ctx.now >= day.publish.when_ms - holdLeadMs(day)) return say(`Too late to cancel safely: the post goes live within ${holdLeadMs(day) / 60e3} minute${holdLeadMs(day) > 60e3 ? "s" : ""} (or already has). Delete it on the Facebook Page yourself and check it.`);
       return say("Cancelling the scheduled post...", { effects: [{ type: "hold" }] });
     case "/skip": {
       if (!day || day.phase === "SCHEDULED") return say(day ? "Use /hold to cancel a scheduled post." : "No day started yet.");

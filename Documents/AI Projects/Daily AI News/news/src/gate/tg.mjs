@@ -10,7 +10,9 @@ export class TgError extends Error {
   constructor(message, { code = null, retryAfter = null } = {}) { super(message); this.name = "TgError"; this.code = code; this.retryAfter = retryAfter; }
 }
 export const redact = (s, token) => String(s).split(token).join("[token]").replace(/\d{5,}:[A-Za-z0-9_-]{20,}/g, "[token]");
-const MAX_VIDEO_BYTES = 50 * 1024 * 1024, VIDEO_TIMEOUT_MS = 180e3;
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+// 60 s plus 10 s per MB, at most 300 s: a stuck upload ends instead of hanging the gate
+export const videoTimeoutMs = (bytes) => Math.min(300e3, 60e3 + 10e3 * Math.ceil(bytes / 1048576));
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const backoffMs = (n) => Math.min(60, 2 ** n) * 1000; // 2s, 4s ... capped at 60s
 
@@ -52,17 +54,18 @@ export function createTg({ token, baseUrl = "https://api.telegram.org", fetchImp
       }
       return { ids, last: ids.at(-1), date };
     },
-    // Multipart upload of a local video (the bot API takes up to 50 MB). The keyboard, if any, rides on the video message.
+    // Multipart upload of a local video (the bot API takes up to 50 MB), ONE attempt: the caller runs it outside the gate queue and decides what a failure means.
     async sendVideo(chatId, filePath, { caption = "", markup = null } = {}) {
-      if (statSync(filePath).size > MAX_VIDEO_BYTES) throw new TgError("sendVideo refused: the file is over the 50 MB bot limit");
+      const size = statSync(filePath).size;
+      if (size > MAX_VIDEO_BYTES) throw new TgError("sendVideo refused: the file is over the 50 MB bot limit");
       const bytes = readFileSync(filePath);
-      const m = await retrying(() => {
+      const m = await (() => {
         const form = new FormData();
         form.set("chat_id", String(chatId)); form.set("caption", caption.slice(0, 1000)); form.set("supports_streaming", "true");
         if (markup) form.set("reply_markup", JSON.stringify(markup));
         form.set("video", new Blob([bytes], { type: "video/mp4" }), basename(filePath));
-        return call("sendVideo", {}, VIDEO_TIMEOUT_MS, form);
-      });
+        return call("sendVideo", {}, videoTimeoutMs(size), form);
+      })();
       return { last: m.message_id, date: m.date ? m.date * 1000 : null };
     },
     answerCallback: (id, text = "") => call("answerCallbackQuery", { callback_query_id: id, text: text.slice(0, 200) }),

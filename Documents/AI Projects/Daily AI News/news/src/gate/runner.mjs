@@ -1,8 +1,9 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, openSync, closeSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync, existsSync, statSync } from "node:fs";
+import { createReadStream, openSync, closeSync, writeSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync, existsSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { renameRetry } from "./state.mjs";
+import { RUN_MARKER } from "./renderinfo.mjs";
 
 // Real child processes for the two long jobs: the pipeline (Haiku) and the render (Kokoro + HyperFrames).
 // argv arrays, never a shell. Each child gets an env ALLOWLIST: the gate's own environment (Telegram token, healthcheck URLs) never reaches it.
@@ -91,6 +92,7 @@ export function createRunner({
       mkdirSync(logDir, { recursive: true }); mkdirSync(runDir, { recursive: true });
       if (kind === "render") rmSync(renderStageDir(args.cutDir), { recursive: true, force: true });
       const fd = openSync(join(logDir, `${kind}-${args.date}.log`), "a");
+      if (kind === "render") writeSync(fd, `\n${RUN_MARKER} ${new Date().toISOString()}\n`); // so the failure line quoted later is from THIS run
       let child;
       try { child = spawnImpl(c.file, c.argv, { cwd: c.cwd, env: c.env, stdio: ["ignore", fd, fd], windowsHide: true, shell: false }); } finally { closeSync(fd); }
       const pid = child.pid;

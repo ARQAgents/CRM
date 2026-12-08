@@ -14,7 +14,7 @@ export const sha256 = sha;
 export const approvalsPath = (root, channel, date) => join(root, "approvals", channel, `${date}.jsonl`);
 
 // Fixed key order; draft_episode_sha (what the cards showed) and cut_sha (what gets rendered) are separate on purpose.
-const FIELDS = ["story_id", "text_sha256", "archive_sha256", "draft_episode_sha", "cut_sha", "mp4_sha256", "typed_text", "editor_notes_sha256", "message_id", "result", "reason"];
+const FIELDS = ["story_id", "text_sha256", "archive_sha256", "draft_episode_sha", "cut_sha", "mp4_sha256", "caption_sha256", "video_delivered_at", "last_decision_at", "scheduled_for", "typed_text", "editor_notes_sha256", "message_id", "result", "reason"];
 
 // Raw lines of the log without the empty tail. tornTail = the file does not end in a newline (a crash mid-write).
 function rawLines(path) {

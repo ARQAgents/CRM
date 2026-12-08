@@ -52,7 +52,7 @@ test("approve at 09:30 -> reminders only while pending -> render at once -> post
     w.fp.posts[0].status = "done"; w.fp.posts[0].results = { facebook: { id: "1_2" } };
     await tickAt(w, "10:23");
     assert.equal(w.day().phase, "PUBLISHED"); assert.equal(w.day().finalized, true);
-    assert.deepEqual(w.sent().filter((t) => t.startsWith("SUMMARY")), [`SUMMARY ${D}: PUBLISHED`]); // not at a fixed 07:30
+    assert.deepEqual(w.sent().filter((t) => t.startsWith("SUMMARY")).map((t) => t.split(" Approver log:")[0]), [`SUMMARY ${D}: PUBLISHED`]); // not at a fixed 07:30
     for (const t of ["12:00", "17:00", "21:00", "23:00", "23:59:58"]) await tickAt(w, t);
     assert.equal(reminders(w).length, 2, "no reminder once everything is decided");
     assert.equal(w.sent().filter((t) => t.startsWith("SUMMARY")).length, 1, "once");
@@ -72,7 +72,7 @@ test("approve at 23:58 -> render and publish run past midnight; the next day's r
     w.fp.posts[0].status = "done"; w.fp.posts[0].results = { facebook: { id: "9_9" } };
     await tickAt(w, "00:43", D2);
     assert.equal(w.day().phase, "PUBLISHED"); assert.equal(w.day().finalized, true);
-    assert.deepEqual(w.sent().filter((t) => t.startsWith("SUMMARY")), [`SUMMARY ${D}: PUBLISHED`]);
+    assert.deepEqual(w.sent().filter((t) => t.startsWith("SUMMARY")).map((t) => t.split(" Approver log:")[0]), [`SUMMARY ${D}: PUBLISHED`]);
     const snap = JSON.stringify(w.day()), logD = readFileSync(approvalsPath(w.root, w.cfg.channel, D), "utf8");
 
     // the next gate day runs on its own state, out dir, run records and approver log

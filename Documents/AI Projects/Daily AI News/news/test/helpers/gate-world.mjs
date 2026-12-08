@@ -41,7 +41,7 @@ export async function world({ specs = SPECS4, start = "04:50", cfgOver = {}, dat
       const tg = createTg({ token: fk.token, baseUrl: fk.url, sleep: async () => {} });
       const real = createPoster({ baseUrl: fp.url });
       const poster = { ...real, createPost: async (a) => { const r = await real.createPost(a); if (w.failPoster === "after_create") { w.failPoster = null; throw new Error("connection lost after create"); } return r; } };
-      return createGate({ cfg, root, outRoot, dataDir, approverId: ME, tg, poster, runner, preflight: (a) => w.preflight(a), clock: () => clock.now, templates: loadConfig().templates, log: (e) => w.logs.push(e), ...(w.withSummary ? { summary: (d, o) => `${o?.update ? "UPDATE" : "SUMMARY"} ${d.date}: ${d.phase}` } : {}) });
+      return createGate({ cfg, root, outRoot, dataDir, approverId: ME, tg, poster, runner, preflight: (a) => w.preflight(a), clock: () => clock.now, templates: w.templatesOverride ?? loadConfig().templates, log: (e) => w.logs.push(e), ...(w.withSummary ? { summary: (d, o) => `${o?.update ? "UPDATE" : "SUMMARY"} ${d.date}: ${d.phase}` } : {}) });
     },
     day: (d = date) => loadDay(dayPath(root, cfg.channel, d)),
     ledger: () => readLedger(join(dataDir, "ledger.jsonl")),

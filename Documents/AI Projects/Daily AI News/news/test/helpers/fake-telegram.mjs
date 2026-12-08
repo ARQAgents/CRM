@@ -21,6 +21,7 @@ export async function fakeTelegram({ token = "123456789:AAFakeTokenFakeTokenFake
           st.sent.push(msg); return reply(200, { ok: true, result: msg });
         }
         case "sendVideo": {
+          if (st.videoDelay) await new Promise((r) => setTimeout(r, st.videoDelay));
           if (st.failVideo > 0) { st.failVideo--; return reply(500, { ok: false, error_code: 500, description: "injected video failure" }); }
           const msg = { message_id: st.nextId++, date: Math.floor(st.now() / 1000), chat: { id: Number(p.chat_id) }, caption: p.caption, video: p.video };
           st.videos.push(msg); return reply(200, { ok: true, result: msg });

@@ -6,6 +6,7 @@ import { join, resolve, sep, basename } from "node:path";
 export const MAX_HEAL = 2;
 const SAFETY = 0.95;       // land 5% inside the box, not on its edge
 const MIN_RATIO = 0.5;     // a text that must shrink by more than half is a content problem, not a sizing one
+const MAX_RATIO = 0.98;    // every heal shrinks by at least 2%
 const SELECTOR = /^#[A-Za-z][\w-]*$/; // the selector goes into CSS: only a plain id is accepted
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -52,12 +53,16 @@ export function planHeal(report, outDir, readHtml = (p) => readFileSync(p, "utf8
     if (typeof e.selector !== "string" || !SELECTOR.test(e.selector)) return { ok: false, why: "overflow finding has no plain #id selector" };
     const file = resolve(outDir, String(e.sourceFile ?? ""));
     if (!file.startsWith(compDir) || !file.endsWith(".html")) return { ok: false, why: "overflow is not inside the generated compositions" };
-    const w = Number(e.rect?.width), cw = Number(e.containerRect?.width), over = Number(e.overflow?.right);
+    const w = Number(e.rect?.width);
     if (!(w > 0)) return { ok: false, why: "overflow finding has no text width" };
-    // room = from the text's left edge to the container's right edge; without the overflow figure, the whole container
-    const room = over > 0 ? w - over : cw;
-    const ratio = (room / w) * SAFETY;
-    if (!(ratio > 0) || ratio < MIN_RATIO) return { ok: false, why: `${e.selector} would have to shrink to ${Math.round(ratio * 100)}%` };
+    // Only a sideways overflow can be fixed by a smaller font: the amount it sticks out on the right or the left. Anything else
+    // (bottom, none, negative, not a number) is refused, and a heal never enlarges text.
+    const over = Math.max(Number(e.overflow?.right) || 0, Number(e.overflow?.left) || 0);
+    if (!(over > 0)) return { ok: false, why: `${e.selector} does not overflow sideways: a smaller font would not fix it` };
+    const raw = ((w - over) / w) * SAFETY;
+    if (!(raw > 0 && raw < 1)) return { ok: false, why: `${e.selector} shrink ratio ${raw} is not below 1` };
+    if (raw < MIN_RATIO) return { ok: false, why: `${e.selector} would have to shrink to ${Math.round(raw * 100)}%` };
+    const ratio = Math.min(raw, MAX_RATIO);
     const k = `${file}|${e.selector}`, prev = by.get(k);
     if (!prev || ratio < prev.ratio) by.set(k, { file, selector: e.selector, text: String(e.text ?? "").slice(0, 60), ratio, sourceFile: e.sourceFile });
   }
