@@ -109,11 +109,10 @@ test("a post made before a crash is adopted when the saved post time has already
   try {
     await toAwaiting(w); await approve(w, "05:10"); await tickAt(w, "05:10:30");
     w.finishRender(0); w.failPoster = "after_create";
-    await tickAt(w, "05:40"); // POST succeeded, the response was lost
-    assert.equal(w.fp.postCount, 1); assert.equal(w.day().phase, "RENDERED");
-    await tickAt(w, "05:53"); // the saved 05:52 has passed
-    assert.equal(w.fp.postCount, 1, "adopted, not duplicated");
-    assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.day().publish.when_ms, at("05:52")); assert.equal(w.day().publish.adopted, true);
+    await tickAt(w, "05:40"); // POST succeeded, the response was lost: the poster is asked at once and the post adopted
+    assert.equal(w.fp.postCount, 1); assert.equal(w.day().phase, "SCHEDULED"); assert.ok(w.day().publish.adopted_after_error);
+    await tickAt(w, "05:53");
+    assert.equal(w.fp.postCount, 1, "adopted, not duplicated"); assert.equal(w.day().publish.when_ms, at("05:52"));
   } finally { await w.close(); }
 });
 

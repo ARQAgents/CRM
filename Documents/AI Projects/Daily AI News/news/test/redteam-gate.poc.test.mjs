@@ -211,7 +211,7 @@ test("F8: verifyLog reports a 'null' line and a torn line instead of throwing; a
 
 // F9 (LOW, held): typed-confirm spoofing attempts all fail. Documents what was tried.
 test("held: APPROVE RED lookalikes, whitespace, case, newline, fullwidth are all rejected", () => {
-  const day = { phase: "AWAITING_APPROVAL", stories: [{ id: "abcdef1234", sid6: "abcdef", status: "RED_CONFIRM_WAIT", story_sha: "s", archive_sha: "a", red_wait: { wait_started_at: 1000, wait_until: 1e9 } }], draft: {} };
+  const day = { phase: "AWAITING_APPROVAL", render: { dir: "full", failed: { reason: "x" } }, stories: [{ id: "abcdef1234", sid6: "abcdef", status: "RED_CONFIRM_WAIT", story_sha: "s", archive_sha: "a", red_wait: { wait_started_at: 1000, wait_until: 1e9 } }], draft: {} };
   const ctx = { now: 5000, sched: { expiresAt: 1e12 }, cfg: {} };
   const t = (text) => handleText(day, { text, date: 5000, messageId: 1 }, ctx);
   for (const bad of ["APPROVE RED abcdef\n", "APPROVE  RED abcdef", "approve red abcdef", "APPROVE RED ABCDEF", "APPROVE\u00A0RED abcdef", "ＡＰＰＲＯＶＥ RED abcdef", "APPROVE RED abcdеf", "APPROVE RED abcdef\u200B", "APPROVE RED abcde\u0066\n"]) assert.equal(t(bad).day.stories[0].status, "RED_CONFIRM_WAIT", JSON.stringify(bad));

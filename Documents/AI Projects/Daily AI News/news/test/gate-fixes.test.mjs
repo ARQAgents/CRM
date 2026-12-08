@@ -175,7 +175,7 @@ test("policy: a person whose public flag is unknown (null) is private: no Approv
 
 test("red confirmation is timed on Telegram's clock: local clock skew neither rejects a valid reply nor accepts a late one", () => {
   const T = 1_700_000_000_000; // Telegram's timestamp of our prompt; the local clock is 5 minutes ahead
-  const day = { phase: "AWAITING_APPROVAL", stories: [{ id: "abcdef1234", sid6: "abcdef", status: "RED_CONFIRM_WAIT", story_sha: "s", archive_sha: "a", red_wait: { wait_started_at: T + 300e3, wait_until: T + 300e3 + 600e3, tg_request_ms: T } }], draft: {} };
+  const day = { phase: "AWAITING_APPROVAL", render: { dir: "full", failed: { reason: "x" } }, stories: [{ id: "abcdef1234", sid6: "abcdef", status: "RED_CONFIRM_WAIT", story_sha: "s", archive_sha: "a", red_wait: { wait_started_at: T + 300e3, wait_until: T + 300e3 + 600e3, tg_request_ms: T } }], draft: {} };
   const ctx = { now: T + 330e3, sched: { expiresAt: 1e15 }, cfg: { red_wait_min: 10 } };
   const reply = (date) => handleText(day, { text: "APPROVE RED abcdef", date, messageId: 1 }, ctx).day.stories[0].status;
   assert.equal(reply(T + 20e3), "APPROVED"); // before the local wait_started_at, but after Telegram's prompt
