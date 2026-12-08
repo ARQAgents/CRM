@@ -13,6 +13,7 @@ test("tracker: one row per story with decision, cut and posted flags; draft miss
     { id: "b", sid6: "bbbbbb", status: "REJECTED", is_red: true },
     { id: "c", sid6: "cccccc", status: "REJECTED_TIMEOUT" }] };
   writeFileSync(join(root, "gate", "arq-en", "2026-12-01.json"), JSON.stringify(day));
+  writeFileSync(join(root, "gate", ".lock"), "123"); // the daemon lock file sits next to the channel folders
   const { stories, days } = collect(root);
   assert.deepEqual(stories.map((s) => [s.sid6, s.decision, s.in_cut, s.posted, s.red]), [["aaaaaa", "approved", "yes", "yes", ""], ["bbbbbb", "rejected", "", "", "yes"], ["cccccc", "timed out", "", "", ""]]);
   assert.equal(stories[0].decided_pht, "2026-12-01 08:00");
