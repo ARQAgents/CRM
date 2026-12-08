@@ -20,7 +20,7 @@ const DECISION = { APPROVED: "approved", REJECTED: "rejected", REJECTED_TIMEOUT:
 export function collect(root) {
   const stories = [], days = [];
   const gateDir = join(root, "gate");
-  for (const channel of existsSync(gateDir) ? readdirSync(gateDir) : []) {
+  for (const channel of existsSync(gateDir) ? readdirSync(gateDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : []) {
     for (const f of readdirSync(join(gateDir, channel)).filter((n) => /^\d{4}-\d{2}-\d{2}\.json$/.test(n)).sort()) {
       const day = JSON.parse(readFileSync(join(gateDir, channel, f), "utf8"));
       let draft = null;
