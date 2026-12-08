@@ -7,14 +7,14 @@ import { manilaParts } from "./time.mjs";
 // The chain detects edits and mid-file deletions; it does not stop someone with disk access from recomputing it, so the head
 // is also sent off-box (Telegram) with every decision message and the final result message.
 export const GENESIS = "0".repeat(64);
-export const EVENTS = ["request_sent", "card_sent", "approve", "reject", "undo", "red_confirm_requested", "red_confirm_typed", "red_wait_lapse", "cut_proposed", "cut_approved", "timeout", "expired", "skipped", "render_start", "scheduled", "hold", "published", "publish_failed", "takedown", "retry", "state", "confirm_published", "confirm_not_published"];
+export const EVENTS = ["request_sent", "card_sent", "approve", "reject", "undo", "red_confirm_requested", "red_confirm_typed", "red_wait_lapse", "cut_proposed", "cut_approved", "cut_auto", "timeout", "expired", "skipped", "render_start", "scheduled", "hold", "published", "publish_failed", "takedown", "retry", "rerender", "state", "confirm_published", "confirm_not_published"];
 const sha = (s) => createHash("sha256").update(s).digest("hex");
 export const sha256 = sha;
 
 export const approvalsPath = (root, channel, date) => join(root, "approvals", channel, `${date}.jsonl`);
 
 // Fixed key order; draft_episode_sha (what the cards showed) and cut_sha (what gets rendered) are separate on purpose.
-const FIELDS = ["story_id", "text_sha256", "archive_sha256", "draft_episode_sha", "cut_sha", "typed_text", "editor_notes_sha256", "message_id", "result", "reason"];
+const FIELDS = ["story_id", "text_sha256", "archive_sha256", "draft_episode_sha", "cut_sha", "mp4_sha256", "typed_text", "editor_notes_sha256", "message_id", "result", "reason"];
 
 // Raw lines of the log without the empty tail. tornTail = the file does not end in a newline (a crash mid-write).
 function rawLines(path) {

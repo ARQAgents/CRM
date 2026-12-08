@@ -8,17 +8,19 @@ export const DAY_TRANSITIONS = {
   IDLE: ["GATHERING", "SKIPPED_PREFLIGHT", "SKIPPED_MISSED_START", ...SKIP_OK],
   GATHERING: ["DRAFTED", "SKIPPED_PIPELINE", ...SKIP_OK],
   DRAFTED: ["AWAITING_APPROVAL", "EXPIRED", ...SKIP_OK],
-  AWAITING_APPROVAL: ["CUT_PROPOSED", "EXPIRED", ...SKIP_OK],
+  AWAITING_APPROVAL: ["CUT_PROPOSED", "CUT_APPROVED", "EXPIRED", ...SKIP_OK], // CUT_APPROVED: every story decided, the gate cuts and renders by itself (CUT_PROPOSED = skip day, or an approval gone stale)
   CUT_PROPOSED: ["AWAITING_APPROVAL", "CUT_APPROVED", "EXPIRED", ...SKIP_OK],
-  CUT_APPROVED: ["RENDERING", "CUT_PROPOSED", "RENDER_FAILED", ...SKIP_OK], // CUT_PROPOSED = the approval went stale (render.max_age_h): ask again
-  RENDERING: ["RENDERED", "CUT_PROPOSED", "RENDER_FAILED", ...SKIP_OK],
-  RENDERED: ["SCHEDULED", "PUBLISH_FAILED", "PUBLISH_UNKNOWN", ...SKIP_OK],
+  // Undo (-> AWAITING_APPROVAL) is open until the upload starts. RENDERED straight from CUT_APPROVED = the full-draft video was already finished.
+  CUT_APPROVED: ["RENDERING", "RENDERED", "CUT_PROPOSED", "AWAITING_APPROVAL", "RENDER_FAILED", ...SKIP_OK], // CUT_PROPOSED = the approval went stale (render.max_age_h): ask again
+  RENDERING: ["RENDERED", "CUT_PROPOSED", "AWAITING_APPROVAL", "RENDER_FAILED", ...SKIP_OK],
+  RENDERED: ["SCHEDULED", "AWAITING_APPROVAL", "PUBLISH_FAILED", "PUBLISH_UNKNOWN", ...SKIP_OK],
   SCHEDULED: ["PUBLISHED", "PUBLISH_FAILED", "PUBLISH_UNKNOWN", "HELD", "TAKEN_DOWN"],
   PUBLISH_UNKNOWN: ["PUBLISHED", "PUBLISH_FAILED"], // only the founder resolves it: /confirm-published or /confirm-not-published
   PUBLISHED: ["TAKEN_DOWN"],
   PUBLISH_FAILED: ["RENDERED", "TAKEN_DOWN"], // RENDERED = /retry (only when the outcome is known: never after PUBLISH_UNKNOWN)
   HELD: ["TAKEN_DOWN"],
-  SKIPPED_PREFLIGHT: [], SKIPPED_PIPELINE: [], SKIPPED_MISSED_START: [], EXPIRED: [], SKIPPED_BY_FOUNDER: [], RENDER_FAILED: [], TAKEN_DOWN: [],
+  SKIPPED_PREFLIGHT: [], SKIPPED_PIPELINE: [], SKIPPED_MISSED_START: [], EXPIRED: [], SKIPPED_BY_FOUNDER: [], TAKEN_DOWN: [],
+  RENDER_FAILED: ["CUT_APPROVED"], // only /rerender (same cut, same day, 2 a day); terminal otherwise
 };
 export const TERMINAL = ["PUBLISHED", "PUBLISH_FAILED", "PUBLISH_UNKNOWN", "HELD", "TAKEN_DOWN", "SKIPPED_PREFLIGHT", "SKIPPED_PIPELINE", "SKIPPED_MISSED_START", "EXPIRED", "SKIPPED_BY_FOUNDER", "RENDER_FAILED"];
 export const isTerminal = (day) => TERMINAL.includes(day.phase);

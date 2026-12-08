@@ -63,7 +63,7 @@ test("decide: GATHERING alive/timeout/exit/no-episode/draft", () => {
 
 test("decide: approval phase has no cutoff, reminders are PHT times, propose, red lapse", () => {
   const st = (status, extra = {}) => ({ sid6: "aaaaaa", status, ...extra });
-  const d = { ...newDay({ date: D, channel: "arq-en", lang: "en" }), phase: "AWAITING_APPROVAL", stories: [st("APPROVED"), st("PENDING", { sid6: "bbbbbb" })] };
+  const d = { ...newDay({ date: D, channel: "arq-en", lang: "en" }), phase: "AWAITING_APPROVAL", stories: [st("APPROVED"), st("PENDING", { sid6: "bbbbbb" })], render: { dir: "full", failed: { reason: "x", notified: true } } }; // (the preview render has its own tests)
   assert.equal(decide(d, at("05:50"), cfg).do, "noop");
   const d0 = { ...d, tg: { request_sent_at: at("05:03") } };
   assert.equal(decide(d0, at("06:15"), cfg).do, "noop"); // the old 06:15 cutoff is gone
@@ -98,7 +98,8 @@ test("decide: render and publish phases", () => {
   assert.equal(decide(R({ ...started, restarts: 1 }), at("09:40"), cfg, { renderAlive: false }).to, "RENDER_FAILED");
   assert.equal(decide(R(started), at("15:00"), cfg, { renderAlive: false }).do, "restart_render"); // no clock deadline on the retry either
   assert.equal(decide(R({ exit: 0, mp4_sha: "x" }), at("06:30"), cfg).do, "mark_rendered");
-  assert.equal(decide(R({ exit: 1 }), at("06:30"), cfg).to, "RENDER_FAILED");
+  assert.equal(decide(R({ exit: 1, retries: 1 }), at("06:30"), cfg).to, "RENDER_FAILED"); // the one automatic retry is used up
+  assert.equal(decide(R({ exit: 1 }), at("06:30"), cfg).do, "retry_render");
   assert.equal(decide(R({ exit: 0 }), at("06:30"), cfg, { mp4Exists: true }).do, "finish_render");
   for (const t of ["05:40", "06:59:40", "10:00"]) assert.equal(decide({ ...base, phase: "RENDERED" }, at(t), cfg).do, "schedule_publish", t);
   const RD = (publish) => ({ ...base, phase: "RENDERED", publish });

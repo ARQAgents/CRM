@@ -11,15 +11,13 @@ const D2 = "2026-12-08";
 const reminders = (w) => w.sent().filter((t) => t.startsWith("Reminder"));
 const renders = (w) => w.runner.started.filter((s) => s.kind === "render");
 async function toAwaiting(w) { await tickAt(w, "04:55"); await tickAt(w, "05:00"); w.finishPipeline(0); await tickAt(w, "05:03"); assert.equal(w.day().phase, "AWAITING_APPROVAL"); }
-// founder approves 3, rejects 1, confirms the cut, all at `hhmm`
+// founder approves 3, rejects 1 at `hhmm`: no cut tap any more, the gate cuts and renders by itself at the last decision
 async function approve(w, hhmm) {
   w.clock.set(hhmm);
   for (const i of [0, 1, 2]) await w.decide(w.make(), i, "a");
   await w.decide(w.make(), 3, "r");
   await w.make().tick();
-  assert.equal(w.day().phase, "CUT_PROPOSED");
-  await w.tapCut(w.make(), "ca");
-  assert.equal(w.day().phase, "CUT_APPROVED");
+  assert.equal(w.day().phase, "RENDERING");
 }
 
 test("approve at 05:10 -> render starts at once -> post is scheduled render-done + lead (05:52), not held to a fixed slot", async () => {
@@ -27,8 +25,8 @@ test("approve at 05:10 -> render starts at once -> post is scheduled render-done
   try {
     await toAwaiting(w); await approve(w, "05:10");
     await tickAt(w, "05:10:30");
-    assert.equal(w.day().phase, "RENDERING"); assert.equal(renders(w).length, 1);
-    assert.equal(w.day().render.started_at, at("05:10:30"));
+    assert.equal(w.day().phase, "RENDERING"); assert.equal(renders(w).length, 2, "the preview of the full draft (killed: a story was rejected) and the cut");
+    assert.equal(w.day().render.started_at, at("05:10"));
     w.finishRender(0); await tickAt(w, "05:40");
     assert.equal(w.day().phase, "SCHEDULED");
     assert.equal(w.fp.posts[0].when, isoManila(at("05:52"))); assert.equal(w.day().publish.when_ms, at("05:52"));
@@ -47,7 +45,7 @@ test("approve at 09:30 -> reminders only while pending -> render at once -> post
     await tickAt(w, "09:00"); assert.equal(reminders(w).length, 2);
     await approve(w, "09:30");
     await tickAt(w, "09:30:30"); assert.equal(w.day().phase, "RENDERING");
-    assert.equal(w.day().render.started_at, at("09:30:30"), "no wait for any clock time");
+    assert.equal(w.day().render.started_at, at("09:30"), "no wait for any clock time");
     w.finishRender(0); await tickAt(w, "10:10");
     assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.fp.posts[0].when, isoManila(at("10:22")));
     assert.equal(w.sent().filter((t) => t.startsWith("SUMMARY")).length, 0, "no summary before the day is over");

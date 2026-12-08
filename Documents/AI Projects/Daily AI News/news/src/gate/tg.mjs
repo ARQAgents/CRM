@@ -1,6 +1,6 @@
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, statSync } from "node:fs";
 import { renameRetry } from "./state.mjs";
-import { dirname } from "node:path";
+import { dirname, basename } from "node:path";
 import { splitText } from "./text.mjs";
 import { randomInt } from "node:crypto";
 
@@ -10,6 +10,7 @@ export class TgError extends Error {
   constructor(message, { code = null, retryAfter = null } = {}) { super(message); this.name = "TgError"; this.code = code; this.retryAfter = retryAfter; }
 }
 export const redact = (s, token) => String(s).split(token).join("[token]").replace(/\d{5,}:[A-Za-z0-9_-]{20,}/g, "[token]");
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024, VIDEO_TIMEOUT_MS = 180e3;
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const backoffMs = (n) => Math.min(60, 2 ** n) * 1000; // 2s, 4s ... capped at 60s
 
@@ -17,10 +18,11 @@ export function createTg({ token, baseUrl = "https://api.telegram.org", fetchImp
   if (!token) throw new Error("TELEGRAM_BOT_TOKEN missing");
   const scrub = (s) => redact(s, token);
 
-  async function call(method, params = {}, timeoutMs = 20e3) {
+  // form = a FormData body (file upload); otherwise params go as JSON
+  async function call(method, params = {}, timeoutMs = 20e3, form = null) {
     let res, body;
     try {
-      res = await fetchImpl(`${baseUrl}/bot${token}/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(params), signal: AbortSignal.timeout(timeoutMs) });
+      res = await fetchImpl(`${baseUrl}/bot${token}/${method}`, { method: "POST", ...(form ? { body: form } : { headers: { "content-type": "application/json" }, body: JSON.stringify(params) }), signal: AbortSignal.timeout(timeoutMs) });
       body = await res.json();
     } catch (e) {
       throw new TgError(scrub(`${method} failed: ${e?.name ?? "Error"}: ${e?.message ?? e}`)); // no `cause`: it can hold the URL
@@ -49,6 +51,19 @@ export function createTg({ token, baseUrl = "https://api.telegram.org", fetchImp
         ids.push(m.message_id); date = m.date ? m.date * 1000 : null; // Telegram's own clock
       }
       return { ids, last: ids.at(-1), date };
+    },
+    // Multipart upload of a local video (the bot API takes up to 50 MB). The keyboard, if any, rides on the video message.
+    async sendVideo(chatId, filePath, { caption = "", markup = null } = {}) {
+      if (statSync(filePath).size > MAX_VIDEO_BYTES) throw new TgError("sendVideo refused: the file is over the 50 MB bot limit");
+      const bytes = readFileSync(filePath);
+      const m = await retrying(() => {
+        const form = new FormData();
+        form.set("chat_id", String(chatId)); form.set("caption", caption.slice(0, 1000)); form.set("supports_streaming", "true");
+        if (markup) form.set("reply_markup", JSON.stringify(markup));
+        form.set("video", new Blob([bytes], { type: "video/mp4" }), basename(filePath));
+        return call("sendVideo", {}, VIDEO_TIMEOUT_MS, form);
+      });
+      return { last: m.message_id, date: m.date ? m.date * 1000 : null };
     },
     answerCallback: (id, text = "") => call("answerCallbackQuery", { callback_query_id: id, text: text.slice(0, 200) }),
     editMarkup: (chatId, messageId, markup) => call("editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: markup ?? { inline_keyboard: [] } }),

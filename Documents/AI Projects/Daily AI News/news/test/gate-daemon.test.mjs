@@ -113,9 +113,7 @@ test("dry-run-day: full flow to the post time, the poster is never asked to uplo
     await until(() => w.sent().some((t) => /status|STATUS|Today|today/.test(t) && !t.startsWith("STORY")));
     for (const i of [0, 1, 2]) await w.decide(d.gate, i, "a");
     await w.decide(d.gate, 3, "r");
-    await until(() => phase(w) === "CUT_PROPOSED" && w.day().cut.msg_id);
-    await w.tapCut(d.gate, "ca");
-    await until(() => phase(w) === "RENDERING");
+    await until(() => phase(w) === "RENDERING"); // the last decision cuts and renders by itself
     w.finishRender(0);
     await until(() => phase(w) === "SCHEDULED");
     await until(() => w.sent().some((t) => t.startsWith("DRY RUN, nothing is really scheduled")));
