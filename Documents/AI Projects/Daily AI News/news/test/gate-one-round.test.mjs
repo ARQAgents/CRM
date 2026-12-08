@@ -847,3 +847,54 @@ test("8: the delivery time in the red-approval reply is in PHT", async () => {
     assert.match(w.sent().at(-1), /^The video of the full draft was delivered at 05:04:00 PHT\./);
   } finally { await w.close(); }
 });
+
+// ---------- final check ----------
+
+test("summary: a missing approver log is 'DAMAGED (missing)' once decisions were logged; '0 lines' only for a day that never got to a decision", async () => {
+  const { rmSync } = await import("node:fs");
+  const w = await world({ leadMin: 12 }); w.withSummary = true;
+  try {
+    await toAwaiting(w); await decideAll(w, ["a", "a", "r", "r"], "05:10"); // closes the day: two decisions are in the log
+    const log = approvalsPath(w.root, w.cfg.channel, D);
+    assert.ok(existsSync(log));
+    const d = w.day(); rmSync(log); saveDay(dayPath(w.root, w.cfg.channel, D), { ...d, summary_sent: null, finalized: true });
+    await tickAt(w, "05:11");
+    const sum = w.sent().filter((t) => t.startsWith(`SUMMARY ${D}`)).at(-1);
+    assert.ok(sum.endsWith("Approver log DAMAGED (missing)."), sum); assert.ok(!sum.includes("0 lines"));
+  } finally { await w.close(); }
+  for (const phase of ["SKIPPED_PREFLIGHT", "SKIPPED_MISSED_START", "SKIPPED_PIPELINE"]) {
+    const w2 = await world({ leadMin: 12 }); w2.withSummary = true;
+    try {
+      saveDay(dayPath(w2.root, w2.cfg.channel, D), { ...newDay({ date: D, channel: w2.cfg.channel, lang: "en" }), phase, reason: "x", finalized: true });
+      await tickAt(w2, "05:10");
+      assert.ok(w2.sent().find((t) => t.startsWith(`SUMMARY ${D}`)).endsWith("Approver log: 0 lines."), phase);
+    } finally { await w2.close(); }
+  }
+  const w3 = await world({ leadMin: 12 }); w3.withSummary = true; // a skipped day that DID get a decision is not 'never decided'
+  try {
+    await toAwaiting(w3); await w3.decide(w3.make(), 0, "a");
+    const d = w3.day(); saveDay(dayPath(w3.root, w3.cfg.channel, D), { ...d, phase: "SKIPPED_PIPELINE", finalized: true });
+    rmSync(approvalsPath(w3.root, w3.cfg.channel, D)); await tickAt(w3, "05:11");
+    assert.ok(w3.sent().filter((t) => t.startsWith(`SUMMARY ${D}`)).at(-1).endsWith("Approver log DAMAGED (missing)."));
+  } finally { await w3.close(); }
+});
+
+test("a post adopted after a lost response is flagged adopted, and a throwing logger cannot cause an unhandled rejection", async () => {
+  const w = await world({ leadMin: 12 });
+  try {
+    await toAwaiting(w); await decideAll(w, THREE, "05:10");
+    w.failPoster = "after_create"; w.finishRender(0); await tickAt(w, "05:20");
+    assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.day().publish.adopted, true); assert.ok(w.day().publish.adopted_after_error);
+  } finally { await w.close(); }
+  const seen = []; const onRej = (e) => seen.push(e); process.on("unhandledRejection", onRej);
+  const w2 = await world({ leadMin: 12 });
+  try {
+    await toAwaiting(w2); w2.finishRender(0);
+    const log = approvalsPath(w2.root, w2.cfg.channel, D); renameSync(log, `${log}.moved`); mkdirSync(log); // applyVideo throws ...
+    const g = w2.make(); w2.clock.set("05:05");
+    w2.logs = { push() { throw new Error("the logger broke"); }, filter: () => [] }; // ... and so does the logger the failure report uses
+    await g.rawTick(); await g.drain(); await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(seen, [], "nothing unhandled");
+    assert.ok(w2.sent().some((t) => t.startsWith("ALERT: sending the video of the full draft failed")), "the founder still hears about it");
+  } finally { process.off("unhandledRejection", onRej); await w2.close(); }
+});

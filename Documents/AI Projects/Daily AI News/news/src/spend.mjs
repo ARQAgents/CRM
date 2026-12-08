@@ -35,6 +35,9 @@ function withLock(path, fn) {
   for (;;) {
     try { const fd = openSync(lock, "wx"); writeSync(fd, `${process.pid} ${Date.now()}`); closeSync(fd); break; }
     catch (e) {
+      // Windows: while the holder deletes the lock file, another process's open() answers EPERM/EACCES/EBUSY instead of EEXIST. That is
+      // contention, not a fault: wait and retry (before this, a worker crashed with EPERM under load and the call was refused for no reason).
+      if (["EPERM", "EACCES", "EBUSY"].includes(e.code)) { if (Date.now() > deadline) throw closed(`${lock} is held by another run`); sleep(10); continue; }
       if (e.code !== "EEXIST") throw e;
       let age;
       try { age = Date.now() - statSync(lock).mtimeMs; } catch { continue; } // vanished: retry
