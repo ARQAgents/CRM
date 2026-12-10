@@ -7,7 +7,7 @@ import { manilaParts } from "./time.mjs";
 // The chain detects edits and mid-file deletions; it does not stop someone with disk access from recomputing it, so the head
 // is also sent off-box (Telegram) with every decision message and the final result message.
 export const GENESIS = "0".repeat(64);
-export const EVENTS = ["request_sent", "card_sent", "approve", "reject", "undo", "red_confirm_requested", "red_confirm_typed", "red_wait_lapse", "cut_proposed", "cut_approved", "cut_auto", "timeout", "expired", "skipped", "render_start", "scheduled", "hold", "published", "publish_failed", "takedown", "retry", "rerender", "state", "confirm_published", "confirm_not_published"];
+export const EVENTS = ["request_sent", "card_sent", "approve", "reject", "undo", "red_confirm_requested", "red_confirm_typed", "red_wait_lapse", "cut_proposed", "cut_approved", "cut_auto", "timeout", "expired", "skipped", "render_start", "scheduled", "hold", "published", "publish_failed", "takedown", "retry", "auto_retry", "rerender", "state", "confirm_published", "confirm_not_published"];
 const sha = (s) => createHash("sha256").update(s).digest("hex");
 export const sha256 = sha;
 

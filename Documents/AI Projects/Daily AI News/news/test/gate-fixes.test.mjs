@@ -41,7 +41,7 @@ test("QA-4: an unconfirmed outcome after the grace period is PUBLISH_UNKNOWN; /r
       assert.ok(events(w).some((e) => e.event === (live ? "confirm_published" : "confirm_not_published")));
       assert.equal(states(w)[w.draft.ids[0]], live ? "published" : "drafted");
       await w.text(w.make(), "/confirm-published"); assert.match(w.sent().at(-1), /Nothing is waiting/);
-      if (!live) { await w.text(w.make(), "/retry"); assert.equal(w.day().phase, "PUBLISH_FAILED"); } // past 07:30: still refused
+      if (!live) { await w.text(w.make(), "/retry"); assert.equal(w.day().phase, "RENDERED"); } // past 07:30 but inside the 6 h auto-retry window: the founder's retry works
     } finally { await w.close(); }
   }
 });
@@ -52,10 +52,10 @@ test("QA-3: /retry is refused when its post would land within 2 minutes of the e
     await toScheduled(w);
     w.fp.posts[0].status = "failed"; await tickAt(w, "07:00:30");
     assert.equal(w.day().phase, "PUBLISH_FAILED");
-    w.clock.set("07:26:30"); await w.text(w.make(), "/retry");
+    w.clock.set("12:56:30"); await w.text(w.make(), "/retry"); // the window is 6 h from the original post time (07:00)
     assert.equal(w.day().phase, "PUBLISH_FAILED"); assert.match(w.sent().at(-1), /Too close/);
-    w.clock.set("07:20"); await w.text(w.make(), "/retry");
-    assert.equal(w.day().phase, "RENDERED"); assert.ok(w.day().publish.retry_when <= at("07:28"));
+    w.clock.set("12:50"); await w.text(w.make(), "/retry");
+    assert.equal(w.day().phase, "RENDERED"); assert.ok(w.day().publish.retry_when <= at("12:58"));
   } finally { await w.close(); }
 });
 

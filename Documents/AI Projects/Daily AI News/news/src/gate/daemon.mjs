@@ -80,7 +80,7 @@ export async function startDaemon({
     };
     const onPhase = async (day) => { for (const p of pingsFor(day, { dryRun: dryRunDay })) await hc.ping(p.name, p); };
     const gate = createGate({
-      cfg, root, outRoot, dataDir, approverId: env.TELEGRAM_APPROVER_ID, tg, poster, runner, preflight, clock, templates, log, dryRun: dryRunDay, onPhase,
+      cfg, root, outRoot, dataDir, approverId: env.TELEGRAM_APPROVER_ID, tg, poster, runner, preflight, clock, templates, log, dryRun: dryRunDay, onPhase, hcPing: (name, p) => hc.ping(name, p),
       alertFallback: (text) => hc.ping("ALIVE", { ok: false, msg: `telegram alert undelivered: ${text}` }),
       summary: (day, opts) => buildSummary(day, { spendPath: join(dataDir, "llm-spend.json"), llm, dryRun: dryRunDay }, opts),
     });

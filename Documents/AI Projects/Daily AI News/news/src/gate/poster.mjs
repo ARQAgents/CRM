@@ -38,8 +38,9 @@ export function createPoster({ baseUrl, fetchImpl = globalThis.fetch, timeoutMs 
     deletePost: (id) => req(`/api/posts/${encodeURIComponent(id)}`, { method: "DELETE" }),
     async getPost(id) { return (await listPosts()).find((p) => String(p.id) === String(id)) ?? null; },
     // The poster has no idempotency key: look for a live post with the same time and caption before creating one.
+    // Without whenMs: a live post with this caption at ANY time (what an automatic retry asks before it posts; a caption holds the day's date).
     async findLive({ whenMs, captionSha: cs }) {
-      return (await listPosts()).find((p) => ["scheduled", "publishing", "done"].includes(p.status) && toSec(Date.parse(p.when)) === toSec(whenMs) && sha(p.caption ?? "") === cs) ?? null;
+      return (await listPosts()).find((p) => ["scheduled", "publishing", "done"].includes(p.status) && (whenMs == null || toSec(Date.parse(p.when)) === toSec(whenMs)) && sha(p.caption ?? "") === cs) ?? null;
     },
   };
 }

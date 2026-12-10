@@ -13,5 +13,7 @@ export function buildSummary(day, { spendPath, llm, dryRun = false }, { update =
   const st = day.stories ?? [];
   const n = (s) => st.filter((x) => x.status === s).length;
   const stories = st.length ? `stories ${st.length}: ${n("APPROVED")} approved, ${n("REJECTED")} rejected, ${n("REJECTED_TIMEOUT")} timed out` : "no stories";
-  return `${update ? "UPDATE" : "SUMMARY"} ${day.date}${dryRun ? " (dry-run-day)" : ""}: ${day.phase}${day.reason ? ` (${oneLine(day.reason, 100)})` : ""}. ${stories}. ${spend}.`;
+  // a day whose cut was approved says plainly whether it went out: the first word(s) are POSTED or NOT POSTED (UNCONFIRMED when a post may exist and nobody has confirmed it)
+  const verdict = day.cut?.approved_at != null && !day.cut.void ? `${day.phase === "PUBLISHED" ? "POSTED" : day.phase === "PUBLISH_UNKNOWN" ? "UNCONFIRMED" : "NOT POSTED"} ` : "";
+  return `${verdict}${update ? "UPDATE" : "SUMMARY"} ${day.date}${dryRun ? " (dry-run-day)" : ""}: ${day.phase}${day.reason ? ` (${oneLine(day.reason, 100)})` : ""}. ${stories}. ${spend}.`;
 }

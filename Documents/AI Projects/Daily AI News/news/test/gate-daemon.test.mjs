@@ -134,7 +134,7 @@ test("dry-run-day: full flow to the post time, the poster is never asked to uplo
     assert.deepEqual(w.ledger().map((x) => x.state).sort(), ["blocked", "rejected", "rejected", "rejected"], "approved stories are freed, the human-rejected one stays blocked");
     // summary right at the terminal state (no fixed 07:30), once
     await until(() => w.day().summary_sent);
-    const sums = w.sent().filter((t) => t.startsWith(`SUMMARY ${D}`));
+    const sums = w.sent().filter((t) => t.startsWith(`NOT POSTED SUMMARY ${D}`)); // an approved day says POSTED / NOT POSTED first
     assert.equal(sums.length, 1); assert.match(sums[0], /HELD.*3 approved.*API spend today/);
     // healthchecks: every check heard success, none failed
     await until(() => ["/preflight-secretuuid", "/draft-secretuuid", "/request-secretuuid", "/publish-secretuuid", "/alive-secretuuid"].every((p) => hc.pings.some((x) => x.path === p)));

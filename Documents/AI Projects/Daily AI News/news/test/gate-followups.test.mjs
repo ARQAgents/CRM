@@ -178,6 +178,8 @@ test("6. a reopened day reports its final outcome as an UPDATE after the one SUM
     w.finishRender(0); await tickAt(w, "05:40"); // scheduled 05:52
     w.fp.posts[0].status = "failed"; await tickAt(w, "05:53");
     assert.equal(w.day().phase, "PUBLISH_FAILED");
+    await w.text(w.make(), "/hold"); assert.equal(w.day().auto_retry.stopped, "the founder sent /hold"); // the founder stops the automatic retry: the day closes as NOT POSTED, one SUMMARY
+    await tickAt(w, "05:53:10");
     await w.text(w.make(), "/retry"); assert.equal(w.day().phase, "RENDERED");
     await tickAt(w, "05:53:30"); assert.equal(w.day().phase, "SCHEDULED");
     w.fp.posts.at(-1).status = "done"; w.fp.posts.at(-1).results = { facebook: { id: "1_2" } };

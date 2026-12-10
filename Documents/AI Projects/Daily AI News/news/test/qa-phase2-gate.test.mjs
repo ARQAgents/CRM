@@ -75,10 +75,10 @@ test("QA-C: /retry near the end of the retry window must not schedule a post pas
     w.fp.posts[0].status = "failed";
     await tickAt(w, "07:00:30");
     assert.equal(w.day().phase, "PUBLISH_FAILED");
-    w.clock.set("07:29:00");
+    w.clock.set("12:59:00"); // the retry window is 6 h from the original post time (07:00)
     await w.text(w.make(), "/retry");
     const rw = w.day().publish.retry_when;
-    assert.ok(rw == null || rw <= at("07:30:00"), `retry scheduled for ${rw && new Date(rw).toISOString()} (after the hard stop)`);
+    assert.ok(rw == null || rw <= at("13:00:00"), `retry scheduled for ${rw && new Date(rw).toISOString()} (after the hard stop)`);
   } finally { await w.close(); }
 });
 
