@@ -125,7 +125,7 @@ export function storyScene({ id, dur, story, index, total }) {
   const tWhyJs = `const tWhyJs = ${f(tWhy)};`;
   const figureHtml = story.figure
     ? `<div id="${id}-fv">${esc(story.figure.value)}</div><div id="${id}-fl">${esc(story.figure.label)}</div>`
-    : `<div id="${id}-fv" class="ghost">${num}</div><div id="${id}-fl">${esc(r.label)} story ${index + 1} of ${total}</div>`;
+    : `<div id="${id}-fv" class="ghost">${num}</div><div id="${id}-fl">Story ${index + 1} of ${total}</div>`;
   const countJs = fig ? `
       const fv = document.getElementById("${id}-fv"), st = { v: 0 };
       const fmt = (v) => ${JSON.stringify(fig.prefix)} + (${fig.comma} ? Number(v.toFixed(${fig.dec})).toLocaleString("en-US", { minimumFractionDigits: ${fig.dec} }) : v.toFixed(${fig.dec})) + ${JSON.stringify(fig.suffix)};
