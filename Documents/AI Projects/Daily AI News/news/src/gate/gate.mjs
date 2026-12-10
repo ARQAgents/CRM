@@ -13,7 +13,7 @@ import { cardA, evidenceB, keyboardB, cutMessage, keyboardC, droppedDigest, stor
 import { handleCallback, handleText, newNonce, retryDeadline, reopen, MAX_RERENDERS, holdLeadMs } from "./handlers.mjs";
 import { buildCut, writeCut, hashCutDir, sha256 } from "./subset.mjs";
 import { readNotes, stageInputs, editorDir } from "./editor.mjs";
-import { captionSha } from "./poster.mjs";
+import { captionSha, toSec } from "./poster.mjs";
 import { clean, oneLine, redactErr, shortWinPaths } from "./text.mjs";
 import { readLedger, hasEpisodeRows, markStory, markDate } from "../ledger.mjs";
 
@@ -559,7 +559,8 @@ export function createGate(deps) {
         d = save({ ...d, publish: { ...d.publish, upload_file: file } });
       }
       const doneAt = clock();
-      whenMs = pub0.retry_when ?? (saved != null && saved >= doneAt + keep * MIN ? saved : doneAt + lead * MIN);
+      // whole seconds: the poster keeps `when` to the second, and the re-check compares it (2026-12-10 the gate deleted its own post over 27 ms)
+      whenMs = toSec(pub0.retry_when ?? (saved != null && saved >= doneAt + keep * MIN ? saved : doneAt + lead * MIN));
       if (!pub0.retry_when && saved != null && saved !== whenMs) { orphan = await poster.findLive({ whenMs: saved, captionSha: cs }); if (orphan) whenMs = saved; }
       d = save({ ...d, publish: { ...d.publish, intent_at: d.publish.intent_at ?? clock(), when_ms: whenMs } }); // from here a post may exist
       const live = orphan ?? await poster.findLive({ whenMs, captionSha: cs }); // unreachable here throws: we never POST blind
@@ -619,7 +620,7 @@ export function createGate(deps) {
     const mismatch = [];
     if (post.caption != null && captionSha(post.caption) !== pub.caption_sha) mismatch.push("caption");
     if (post.media?.file != null && post.media.file !== pub.upload_file) mismatch.push("media");
-    if (post.when != null && Date.parse(post.when) !== pub.when_ms) mismatch.push("time");
+    if (post.when != null && toSec(Date.parse(post.when)) !== toSec(pub.when_ms)) mismatch.push("time");
     if (mismatch.length) {
       const r = await cancelPost(day);
       audit(day.date, { event: "publish_failed", reason: `pre-publish re-check: ${mismatch.join(", ")} differs from the approved post`, cut_sha: day.cut.cut_sha }, true);

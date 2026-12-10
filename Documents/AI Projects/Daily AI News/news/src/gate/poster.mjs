@@ -9,6 +9,7 @@ import { redactErr } from "./text.mjs";
 export class PosterError extends Error { constructor(m, status = null) { super(m); this.name = "PosterError"; this.status = status; } }
 const sha = (s) => createHash("sha256").update(s).digest("hex");
 export const captionSha = sha;
+export const toSec = (ms) => Math.ceil(ms / 1000) * 1000; // the poster stores `when` to the second
 
 export function createPoster({ baseUrl, fetchImpl = globalThis.fetch, timeoutMs = 20e3, uploadTimeoutMs = 10 * 60e3 }) {
   async function req(path, { method = "GET", json, body, headers = {}, timeout = timeoutMs, duplex } = {}) {
@@ -38,7 +39,7 @@ export function createPoster({ baseUrl, fetchImpl = globalThis.fetch, timeoutMs 
     async getPost(id) { return (await listPosts()).find((p) => String(p.id) === String(id)) ?? null; },
     // The poster has no idempotency key: look for a live post with the same time and caption before creating one.
     async findLive({ whenMs, captionSha: cs }) {
-      return (await listPosts()).find((p) => ["scheduled", "publishing", "done"].includes(p.status) && Date.parse(p.when) === whenMs && sha(p.caption ?? "") === cs) ?? null;
+      return (await listPosts()).find((p) => ["scheduled", "publishing", "done"].includes(p.status) && toSec(Date.parse(p.when)) === toSec(whenMs) && sha(p.caption ?? "") === cs) ?? null;
     },
   };
 }
