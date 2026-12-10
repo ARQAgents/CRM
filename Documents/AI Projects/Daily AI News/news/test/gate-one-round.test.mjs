@@ -561,7 +561,7 @@ test("2: a 4xx answer to the create call is a definite refusal -> PUBLISH_FAILED
     await toAwaiting(w); await decideAll(w, THREE, "05:10");
     w.fp.createStatus = 400; w.finishRender(0); await tickAt(w, "05:20");
     assert.equal(w.day().phase, "PUBLISH_FAILED"); assert.match(w.day().reason, /^the poster refused the post \(poster POST \/api\/post -> 400 .*\); nothing was created$/);
-    assert.equal(w.fp.postCount, 0); assert.ok(w.sent().some((t) => t.startsWith("PUBLISH FAILED") && t.includes("/retry works")));
+    assert.equal(w.fp.postCount, 0); assert.ok(w.sent().some((t) => t.startsWith("PUBLISH FAILED") && t.includes("Automatic retry 1 of 3")));
     w.fp.createStatus = 0; await w.text(w.make(), "/retry"); assert.equal(w.day().phase, "RENDERED");
     await tickAt(w, "05:21"); assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.fp.postCount, 1);
   } finally { await w.close(); }

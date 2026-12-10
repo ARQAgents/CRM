@@ -10,7 +10,8 @@ import { appendApproval, approvalsPath, verifyLog, readApprovals } from "./appro
 import { authorize } from "./tg.mjs";
 import { loadDraft, initialStories, DraftChanged } from "./draft.mjs";
 import { cardA, evidenceB, keyboardB, cutMessage, keyboardC, droppedDigest, storyHash } from "./cards.mjs";
-import { handleCallback, handleText, newNonce, retryDeadline, reopen, MAX_RERENDERS, holdLeadMs } from "./handlers.mjs";
+import { handleCallback, handleText, newNonce, retryDeadline, retryDay, reopen, MAX_RERENDERS, holdLeadMs } from "./handlers.mjs";
+import { AUTO_DELAYS_MIN, UNKNOWN_ALERT_EVERY_MS, windowEnd } from "./autoretry.mjs";
 import { buildCut, writeCut, hashCutDir, sha256 } from "./subset.mjs";
 import { readNotes, stageInputs, editorDir } from "./editor.mjs";
 import { captionSha, toSec } from "./poster.mjs";
@@ -28,9 +29,9 @@ const pickRenderPid = (d) => d?.render?.pid ?? null;
 // Every side effect follows intent -> effect -> result: the intent is saved first and checked externally after a restart.
 // Every phase change writes a line in the approver log. deps: {cfg, root, outRoot, dataDir, approverId, tg, poster, runner, preflight, clock, templates, log}
 // optional: dryRun (poster is a no-publish client; the day ends HELD and nothing is marked published), onPhase(day, prevPhase) (healthcheck pings),
-// alertFallback(text) (an alert Telegram could not deliver), summary(day) -> text (the end-of-day line, sent once when the day reaches a terminal state).
+// alertFallback(text) (an alert Telegram could not deliver), hcPing(name, {ok, msg}) (healthchecks; the URL never reaches the gate), summary(day) -> text (the end-of-day line, sent once when the day reaches a terminal state).
 export function createGate(deps) {
-  const { cfg, root, outRoot, dataDir, approverId, tg, poster, runner, preflight, clock, templates, log = () => {}, dryRun = false, onPhase = null, alertFallback = null, summary = null } = deps;
+  const { cfg, root, outRoot, dataDir, approverId, tg, poster, runner, preflight, clock, templates, log = () => {}, dryRun = false, onPhase = null, alertFallback = null, summary = null, hcPing = null } = deps;
   const chatId = Number(approverId);
   const ledgerPath = join(dataDir, "ledger.jsonl");
   const P = {
@@ -242,6 +243,12 @@ export function createGate(deps) {
       }
       case "poll_post": return pollPost(day, to);
       case "finalize": return finalize(day);
+      case "auto_retry_arm": return autoRetryArm(day);
+      case "auto_retry": return autoRetry(day);
+      case "auto_retry_stop": return stopAutoRetry(day, day.auto_retry, "the 6 h window after the scheduled time is over");
+      case "auto_retry_escalate": return autoRetryEscalate(day);
+      case "poll_unknown": return pollUnknown(day);
+      case "watchdog_stuck": return watchdogStuck(day, a);
     }
     throw new Error(`unknown action ${a.do}`);
   }
@@ -526,16 +533,26 @@ export function createGate(deps) {
     return true;
   }
 
+  // What the first scheduling, /retry and every automatic retry check before anything is posted: the cut on disk is exactly what was approved.
+  // -> {bad: {reason, event}} or {caption, cs}. Throws only when a file cannot be read.
+  function verifyCut(day) {
+    const date = day.date;
+    const h = hashCutDir(P.cut(date));
+    if (h.cutSha !== day.cut.cut_sha || sha256(readFileSync(P.mp4(date))) !== day.render.mp4_sha) return { bad: { reason: "cut or video changed after approval; refusing to publish", event: "hash mismatch" } };
+    const caption = readFileSync(join(P.cut(date), "caption.txt"), "utf8");
+    const cs = captionSha(caption);
+    if (cs !== day.cut.caption_sha) return { bad: { reason: "caption differs from the approved caption", event: "caption mismatch" } };
+    try { assertCutMatchesApprovals(day, draftOf(day)); } catch (e) { return { bad: { reason: e.message, event: "approval mismatch" } }; }
+    if (day.cut.preview_mp4_sha && day.cut.preview_mp4_sha !== day.render.mp4_sha) return { bad: { reason: "the video is not the one that was delivered with the cards", event: "hash mismatch" } };
+    return { caption, cs };
+  }
+
   async function schedulePublish(day, to) {
     const date = day.date;
     const refuse = async (reason, event = "hash mismatch") => { to(day, "PUBLISH_FAILED", { reason }); audit(date, { event: "publish_failed", reason: event, cut_sha: day.cut.cut_sha }, true); await alert(`refusing to publish: ${reason}`); return true; };
-    const h = hashCutDir(P.cut(date));
-    if (h.cutSha !== day.cut.cut_sha || sha256(readFileSync(P.mp4(date))) !== day.render.mp4_sha) return refuse("cut or video changed after approval; refusing to publish");
-    const caption = readFileSync(join(P.cut(date), "caption.txt"), "utf8");
-    const cs = captionSha(caption);
-    if (cs !== day.cut.caption_sha) return refuse("caption differs from the approved caption", "caption mismatch");
-    try { assertCutMatchesApprovals(day, draftOf(day)); } catch (e) { return refuse(e.message, "approval mismatch"); }
-    if (day.cut.preview_mp4_sha && day.cut.preview_mp4_sha !== day.render.mp4_sha) return refuse("the video is not the one that was delivered with the cards");
+    const v = verifyCut(day);
+    if (v.bad) return refuse(v.bad.reason, v.bad.event);
+    const { caption, cs } = v;
     // The post time is set AFTER the upload: upload done + publish.lead_min (>= 10), so /hold always has the lead however slow the upload was.
     // Exception (cut.preview): the video of this very cut was delivered, the last decision came at least its length + 15 s later and no red story is in it:
     // upload done + lead_after_preview_min (/hold then works until 1 minute before the post).
@@ -665,6 +682,115 @@ export function createGate(deps) {
     return false;
   }
 
+  // ---------- a failed publish closes its own loop ----------
+  const AUTO_N = AUTO_DELAYS_MIN.length;
+  const hcFail = (msg) => { if (hcPing) Promise.resolve().then(() => hcPing("PUBLISH", { ok: false, msg })).catch((e) => log({ evt: "error", what: "hcPing", msg: redactErr(e?.message) })); };
+  const failReason = (day) => oneLine(redactErr(day.reason ?? "publish failed", 200), 200);
+
+  // After a failure (a day entering PUBLISH_FAILED, or an attempt that could not even start): plan the next attempt, or say that none is left.
+  async function planAuto(day, ar, failedAt, reason) {
+    const now = clock(), n = ar.attempts, next = n < AUTO_N ? failedAt + AUTO_DELAYS_MIN[n] * MIN : null;
+    if (next != null && next < windowEnd(ar)) {
+      save({ ...day, auto_retry: { ...ar, next_at: next, last_reason: reason, alert_at: null } });
+      await quiet(() => say(`PUBLISH FAILED ${day.date}: ${reason}. Automatic retry ${n + 1} of ${AUTO_N} at ${clockText(next)}. /hold stops it.`), "auto-retry notice");
+      return true;
+    }
+    save({ ...day, auto_retry: { ...ar, next_at: null, last_reason: reason, alert_at: now, hc_failed: true } });
+    await alert(`NOT POSTED ${day.date}: ${reason}. ${n >= AUTO_N ? `All ${AUTO_N} automatic retries failed.` : "Too little time is left for another automatic retry."} Send /retry to post it now, or /hold to stop. This repeats every 60 minutes until ${clockText(windowEnd(ar))}.`);
+    hcFail(`NOT POSTED: ${reason}`);
+    return true;
+  }
+  // A new failure (first or after an attempt): the cut must still verify, then the next attempt is planned. A day that does not verify is never retried.
+  async function autoRetryArm(day) {
+    const now = clock();
+    const ar = { attempts: 0, orig_when: day.publish?.when_ms ?? day.phase_started_at ?? now, ...day.auto_retry, handled_for: day.phase_started_at };
+    if (now >= windowEnd(ar)) return stopAutoRetry(day, ar, "the 6 h window after the scheduled time is over");
+    let bad = null;
+    try { bad = verifyCut(day).bad?.reason ?? null; } catch (e) { bad = redactErr(e.message); }
+    if (bad) return stopAutoRetry(day, ar, `the cut no longer verifies (${oneLine(bad, 150)})`);
+    return planAuto(day, ar, day.phase_started_at ?? now, failReason(day));
+  }
+  // The automation is done with this day: finalize() says NOT POSTED (and pings healthchecks /fail).
+  async function stopAutoRetry(day, ar, why) {
+    save({ ...day, auto_retry: { ...ar, stopped: why } });
+    audit(day.date, { event: "state", reason: oneLine(`auto-retry stopped: ${why}`, 300), cut_sha: day.cut?.cut_sha ?? null }, true);
+    return true;
+  }
+  // One automatic attempt: verify the cut, adopt a live post if there already is one, else the same /retry transition.
+  async function autoRetry(day) {
+    const now = clock(), ar = day.auto_retry, n = ar.attempts + 1;
+    let v;
+    try { v = verifyCut(day); } catch (e) { v = { bad: { reason: redactErr(e.message) } }; }
+    if (v.bad) return stopAutoRetry(day, ar, `the cut no longer verifies (${oneLine(v.bad.reason, 150)})`);
+    let live = null;
+    try { live = await poster.findLive({ captionSha: v.cs }); } catch (e) { // never post without knowing
+      const reason = `the poster could not be asked whether the post already exists (${redactErr(e.message)})`;
+      audit(day.date, { event: "auto_retry", reason: oneLine(`attempt ${n} of ${AUTO_N} did not run: ${reason}; answering: ${ar.last_reason}`, 300), cut_sha: day.cut.cut_sha, mp4_sha256: day.render.mp4_sha }, true);
+      return planAuto(day, { ...ar, attempts: n }, now, reason);
+    }
+    if (live) return adoptLive(day, live, n);
+    const r = retryDay(day, now, cfg);
+    if (r.error) return stopAutoRetry(day, ar, r.error);
+    audit(day.date, { event: "auto_retry", reason: oneLine(`attempt ${n} of ${AUTO_N}, answering: ${ar.last_reason}`, 300), cut_sha: day.cut.cut_sha, mp4_sha256: day.render.mp4_sha }, true);
+    const next = save({ ...r.day, auto_retry: { ...ar, attempts: n, next_at: null } });
+    notify(next, day.phase);
+    audit(day.date, { event: "state", reason: `PUBLISH_FAILED -> RENDERED: automatic retry ${n} of ${AUTO_N}`, draft_episode_sha: day.draft?.episode_sha ?? null, cut_sha: day.cut.cut_sha }, true);
+    await quiet(() => say(`Automatic retry ${n} of ${AUTO_N} now (answering: ${ar.last_reason}). Scheduling the post for ${clockText(next.publish.retry_when)}. /hold stops it.`), "auto-retry notice");
+    return true;
+  }
+  // A live post for this cut is already on the poster (the create call whose answer was lost, a post the re-check wrongly gave up on): adopt it, never post a second one.
+  async function adoptLive(day, post, n) {
+    const now = clock(), pub = day.publish ?? {}, t = Date.parse(post.when);
+    const publish = { ...pub, post_id: post.id, when_ms: Number.isFinite(t) ? toSec(t) : now, caption_sha: day.cut.caption_sha, upload_file: post.media?.file ?? pub.upload_file ?? null, intent_at: pub.intent_at ?? now, recheck_at: now, last_poll_at: null, last_error: null, retry_when: null, adopted: true };
+    audit(day.date, { event: "auto_retry", reason: oneLine(`attempt ${n} of ${AUTO_N}: post ${post.id} (${post.status}) already exists on the poster; adopted, nothing posted again`, 300), cut_sha: day.cut.cut_sha, mp4_sha256: day.render.mp4_sha }, true);
+    const ar = { ...day.auto_retry, attempts: n, next_at: null };
+    if (post.status === "done") {
+      audit(day.date, { event: "published", cut_sha: day.cut.cut_sha, reason: `post ${post.id} (found on the poster)` }, true);
+      go(day, "PUBLISHED", { ...reopen(day), auto_retry: ar, reason: "found on the poster", publish: { ...publish, result: post.results ?? null } });
+    } else go(day, "SCHEDULED", { ...reopen(day), auto_retry: ar, publish });
+    await quiet(() => say(`The post for ${day.date} already exists on the poster (${post.id}, ${post.status}). Adopted it; nothing was posted again.`), "adopt notice");
+    return true;
+  }
+  async function autoRetryEscalate(day) {
+    const ar = day.auto_retry;
+    save({ ...day, auto_retry: { ...ar, alert_at: clock() } });
+    await alert(`NOT POSTED ${day.date}: ${ar.last_reason}. ${ar.attempts} automatic retries failed. Send /retry to post it now, or /hold to stop. Next reminder in 60 minutes; the gate stops at ${clockText(windowEnd(ar))}.`);
+    return false;
+  }
+  // PUBLISH_UNKNOWN: a post may exist, so nothing is ever posted again. The poster is asked whether it went out; the founder is reminded hourly.
+  async function pollUnknown(day) {
+    const now = clock(), u = day.unknown ?? {};
+    const d = save({ ...day, unknown: { ...u, polled_at: now } });
+    let live = null;
+    try { live = await poster.findLive({ captionSha: day.publish?.caption_sha ?? day.cut.caption_sha }); } catch (e) { log({ evt: "unknown_poll_failed", date: day.date, msg: redactErr(e.message) }); }
+    if (live?.status === "done") {
+      audit(day.date, { event: "published", cut_sha: day.cut.cut_sha, reason: `post ${live.id} (found on the poster)` }, true);
+      go(d, "PUBLISHED", { ...reopen(d), reason: "found on the poster", publish: { ...d.publish, post_id: live.id, result: live.results ?? null } });
+      await quiet(() => say(`The poster reports post ${live.id} for ${day.date} as done. The day is PUBLISHED.`), "unknown resolved");
+      return true;
+    }
+    if (now - (u.alert_at ?? day.phase_started_at ?? 0) >= UNKNOWN_ALERT_EVERY_MS) {
+      save({ ...d, unknown: { ...d.unknown, alert_at: now } });
+      await alert(`still unconfirmed for ${day.date}: ${live ? `the poster lists post ${live.id} as ${live.status}` : "the poster does not list a post for it"}. Check the Facebook Page, then send /confirm-published or /confirm-not-published.`);
+    }
+    return false;
+  }
+  // The invariant that does not depend on the state machine being right: an approved cut, its post time 15+ minutes past, and the day is not PUBLISHED or cancelled.
+  async function watchdogStuck(day, a) {
+    const now = clock(), date = day.date;
+    const msg = `watchdog: ${date} is ${day.phase} although its cut is approved and its post time (${pht(day.publish.when_ms)}) passed more than 15 minutes ago`;
+    log({ evt: "watchdog_stuck", date, phase: day.phase, repair: a.repair });
+    audit(date, { event: "state", reason: oneLine(msg, 300), cut_sha: day.cut.cut_sha, draft_episode_sha: day.draft?.episode_sha ?? null }, true);
+    let d = save({ ...day, watchdog: { phase: day.phase, at: now } });
+    if (a.repair) { // not a move the table allows: that is the point. The normal auto-retry (or the unknown-outcome rules) takes over from PUBLISH_FAILED / PUBLISH_UNKNOWN.
+      d = save({ ...d, ...reopen(d), phase: a.to, phase_started_at: now, reason: `watchdog: was ${day.phase} with an approved cut and no post` });
+      notify(d, day.phase);
+      audit(date, { event: "state", reason: `${day.phase} -> ${a.to} (watchdog repair)`, cut_sha: day.cut.cut_sha }, true);
+    }
+    await alert(`${msg}.${a.repair ? ` Moved to ${a.to}; ${a.to === "PUBLISH_FAILED" ? "retrying automatically" : "it is not posted again until you confirm"}.` : " Check it."}`);
+    return true;
+  }
+
   // ---------- terminal days: ledger + one notification with the log head ----------
   // Policy: a story a human REJECTED stays blocked 30 days whatever happens to the day. Approved, timed-out and undecided stories
   // are freed when the day does not publish (kept as seen when a publish failed or its outcome is unknown: they were public-ready).
@@ -689,9 +815,10 @@ export function createGate(deps) {
       PUBLISHED: `PUBLISHED ${day.date}. Post ${day.publish?.post_id}${day.publish?.result ? ` ${redactErr(JSON.stringify(day.publish.result), 300)}` : ""}`,
       EXPIRED: invalid ? `No publish today${why}. Nothing was posted.` : `No publish today (timeout)${why}. Nothing was posted.`, SKIPPED_BY_FOUNDER: String(day.reason).startsWith("only ") ? `Today is skipped: ${day.reason}. Nothing was posted.` : "Today is skipped. Nothing was posted.",
       SKIPPED_PREFLIGHT: `No publish today: ${day.reason}`, SKIPPED_PIPELINE: `No publish today: pipeline ${day.reason ?? "failed"}`, SKIPPED_MISSED_START: `No publish today: gate did not start by ${cfg.schedule.start_not_after} (${day.reason}).`,
-      RENDER_FAILED: `No publish today: render failed${why}.${String(day.reason).startsWith("render ") ? rerenderHint(day) : ""}`, PUBLISH_FAILED: `PUBLISH FAILED${why}. /retry works for ${cfg.schedule.publish_grace_min} min after the scheduled time.`, HELD: dryRun && String(day.reason).startsWith("dry-run") ? `DRY RUN COMPLETE for ${day.date}. Everything ran, nothing was posted, the approved stories are free again.` : "Held. The scheduled post was cancelled.", TAKEN_DOWN: "Day marked TAKEN_DOWN.",
+      RENDER_FAILED: `No publish today: render failed${why}.${String(day.reason).startsWith("render ") ? rerenderHint(day) : ""}`, PUBLISH_FAILED: day.auto_retry?.stopped ? `NOT POSTED ${day.date}${why}. Automatic retry stopped: ${day.auto_retry.stopped}.${clock() + 240e3 < retryDeadline(day, cfg) ? ` /retry still posts it (until ${clockText(retryDeadline(day, cfg))}).` : " Post it by hand if you still want it."}` : `PUBLISH FAILED${why}. /retry works for ${cfg.schedule.publish_grace_min} min after the scheduled time.`, HELD: dryRun && String(day.reason).startsWith("dry-run") ? `DRY RUN COMPLETE for ${day.date}. Everything ran, nothing was posted, the approved stories are free again.` : "Held. The scheduled post was cancelled.", TAKEN_DOWN: "Day marked TAKEN_DOWN.",
       PUBLISH_UNKNOWN: `PUBLISH STATUS UNKNOWN${why}. The post MAY BE LIVE. Check the Facebook Page now, then send /confirm-published or /confirm-not-published. /retry is refused until you do.`,
     }[day.phase] ?? day.phase;
+    if (day.phase === "PUBLISH_FAILED" && !day.auto_retry?.hc_failed) hcFail(`NOT POSTED: ${failReason(day)}`);
     await say(`${msg}${head}`);
     save({ ...day, finalized: true });
     return true;

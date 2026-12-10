@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { parseCb, redPrompt, statusText, HELP } from "./cards.mjs";
 import { setStory, transition } from "./state.mjs";
 import { manilaParts } from "./time.mjs";
+import { windowEnd } from "./autoretry.mjs";
 
 // Pure handlers: (day, event, ctx) -> {day, answer, send, logs, effects}. They never touch the network or disk;
 // the gate loop applies the effects (refresh a card, hold, resend, takedown) and writes the logs.
@@ -24,9 +25,24 @@ export function redVideoGate(day, now) {
 export const newNonce = () => randomBytes(2).toString("hex");
 const none = (day, answer = "") => ({ day, answer, send: [], logs: [], effects: [] });
 // /retry works until publish_grace_min after the day's post time (or after the failure when it never had one).
-export const retryDeadline = (day, cfg) => (day.publish?.when_ms ?? day.phase_started_at ?? 0) + cfg.schedule.publish_grace_min * 60e3;
+// A day the automatic retry has taken over keeps that window open for the whole auto-retry window (from the ORIGINAL post time): a late post beats none.
+export const retryDeadline = (day, cfg) => (day.auto_retry ? windowEnd(day.auto_retry) : (day.publish?.when_ms ?? day.phase_started_at ?? 0) + cfg.schedule.publish_grace_min * 60e3);
+// The ONE way a failed publish goes back to RENDERED for a new attempt: the founder's /retry and the gate's automatic retries both come through here.
+// -> {error} (the text to tell the founder) or {day} (reopened, post time 2 minutes from now; schedulePublish re-verifies and never posts blind).
+export function retryDay(day, now, cfg, extraPublish = {}) {
+  if (day?.phase === "PUBLISH_UNKNOWN") return { error: "Not retrying: the outcome is unconfirmed and the post may be live. Check the Page, then /confirm-published or /confirm-not-published." };
+  if (day?.phase !== "PUBLISH_FAILED") return { error: "No failed publish to retry." };
+  if (!day.render?.mp4_sha) return { error: "No rendered video to publish." };
+  const until = retryDeadline(day, cfg);
+  if (now >= until) return { error: `Retry window (${day.auto_retry ? "6 h" : `${cfg.schedule.publish_grace_min} min`} after the scheduled time) is over: not auto-published. Post manually if you still want it.` };
+  if (now + 120e3 > until - 120e3) return { error: "Too close to the end of the retry window: a retry would be scheduled too late. Post manually if you still want it." };
+  return { day: transition({ ...day, ...reopen(day), publish: { ...day.publish, retry_when: now + 120e3, post_id: null, result: null, intent_at: null, ...extraPublish } }, "RENDERED", now) };
+}
 // A day that already got its end-of-day summary and is reopened by the founder reports its final outcome as an UPDATE.
 export const reopen = (day) => ({ finalized: false, summary_sent: null, reopened: !!day.summary_sent || !!day.reopened });
+// The founder answered a failed publish: the automatic retry stops (the day stays PUBLISH_FAILED; /retry still works). The gate finalizes it as NOT POSTED.
+const stopped = (day, how, now) => ({ attempts: 0, orig_when: day.publish?.when_ms ?? day.phase_started_at ?? now, ...day.auto_retry, stopped: how });
+const stopAuto = (day, how, now) => ({ day: { ...day, auto_retry: stopped(day, `the founder sent ${how}`, now) }, logs: [{ event: how === "/skip" ? "skipped" : "hold", reason: `${how} stopped the automatic retry`, draft_episode_sha: day.draft?.episode_sha, cut_sha: day.cut?.cut_sha }] });
 const approvedOf = (day) => day.stories.filter((s) => s.status === "APPROVED");
 
 const storyLog = (day, s, event, extra = {}) => ({ event, story_id: s.id, text_sha256: s.story_sha, archive_sha256: s.archive_sha, draft_episode_sha: day.draft?.episode_sha, ...extra });
@@ -131,12 +147,14 @@ function command(day, text, ctx) {
       if (!day || !["AWAITING_APPROVAL", "CUT_PROPOSED"].includes(day.phase)) return say("Nothing is waiting for a decision.");
       return say("Resending. Old buttons no longer work.", { effects: [{ type: "resend_pending" }] });
     case "/hold":
+      if (day?.phase === "PUBLISH_FAILED" && !day.auto_retry?.stopped) return say("Automatic retry stopped. Nothing more will be posted unless you send /retry.", stopAuto(day, "/hold", ctx.now));
       if (day?.phase === "RENDERED" && !day.publish?.intent_at) return say("Held before anything was posted. Day skipped.", { day: transition(day, "SKIPPED_BY_FOUNDER", ctx.now), logs: [{ event: "hold", reason: "/hold before the post was created", draft_episode_sha: day.draft?.episode_sha, cut_sha: day.cut?.cut_sha }] });
       if (day?.phase === "RENDERED") return say("A post may already exist (it is being created). Check the Facebook Page and the poster; /takedown if it is live.");
       if (day?.phase !== "SCHEDULED") return say("Nothing is scheduled.");
       if (ctx.now >= day.publish.when_ms - holdLeadMs(day)) return say(`Too late to cancel safely: the post goes live within ${holdLeadMs(day) / 60e3} minute${holdLeadMs(day) > 60e3 ? "s" : ""} (or already has). Delete it on the Facebook Page yourself and check it.`);
       return say("Cancelling the scheduled post...", { effects: [{ type: "hold" }] });
     case "/skip": {
+      if (day?.phase === "PUBLISH_FAILED" && !day.auto_retry?.stopped) return say("Automatic retry stopped. Nothing more will be posted today.", stopAuto(day, "/skip", ctx.now));
       if (!day || day.phase === "SCHEDULED") return say(day ? "Use /hold to cancel a scheduled post." : "No day started yet.");
       if (day.phase === "RENDERED" && day.publish?.intent_at) return say("A post may already exist (it was being created). Do not /skip: check the Facebook Page and the poster, use /hold if it is still scheduled, /takedown if it is live.");
       try { return say("Today is skipped. No post.", { day: transition(day, "SKIPPED_BY_FOUNDER", ctx.now), logs: [{ event: "skipped", reason: "/skip", draft_episode_sha: day.draft?.episode_sha }], effects: day.render?.pid != null ? [{ type: "kill_render" }] : [] }); } catch { return say(`Cannot skip from ${day.phase}.`); }
@@ -149,18 +167,14 @@ function command(day, text, ctx) {
       return { day, answer: "", send: [], logs: [], effects: [{ type: "rerender" }] }; // the gate checks the cut on disk and answers
     }
     case "/retry": {
-      if (day?.phase === "PUBLISH_UNKNOWN") return say("Not retrying: the outcome is unconfirmed and the post may be live. Check the Page, then /confirm-published or /confirm-not-published.");
-      if (day?.phase !== "PUBLISH_FAILED") return say("No failed publish to retry.");
-      if (!day.render?.mp4_sha) return say("No rendered video to publish.");
-      const until = retryDeadline(day, ctx.cfg);
-      if (ctx.now >= until) return say(`Retry window (${ctx.cfg.schedule.publish_grace_min} min after the scheduled time) is over: not auto-published. Post manually if you still want it.`);
-      if (ctx.now + 120e3 > until - 120e3) return say("Too close to the end of the retry window: a retry would be scheduled too late. Post manually if you still want it.");
-      return say("Retrying: scheduling the post for 2 minutes from now.", { day: transition({ ...day, ...reopen(day), publish: { ...day.publish, retry_when: ctx.now + 120e3, post_id: null, result: null, intent_at: null } }, "RENDERED", ctx.now), logs: [{ event: "retry", reason: "/retry" }] });
+      const r = retryDay(day, ctx.now, ctx.cfg);
+      if (r.error) return say(r.error);
+      return say("Retrying: scheduling the post for 2 minutes from now.", { day: r.day, logs: [{ event: "retry", reason: "/retry" }] });
     }
     case "/confirm-published": case "/confirm-not-published": {
       if (day?.phase !== "PUBLISH_UNKNOWN") return say("Nothing is waiting for that confirmation.");
       const live = cmd === "/confirm-published";
-      return say(live ? "Recorded: the post is live." : "Recorded: the post is NOT live.", { day: transition({ ...day, ...reopen(day) }, live ? "PUBLISHED" : "PUBLISH_FAILED", ctx.now, { reason: "confirmed by the founder" }), logs: [{ event: live ? "confirm_published" : "confirm_not_published", cut_sha: day.cut?.cut_sha, draft_episode_sha: day.draft?.episode_sha, reason: "founder confirmed after checking the Page" }] });
+      return say(live ? "Recorded: the post is live." : "Recorded: the post is NOT live.", { day: transition({ ...day, ...reopen(day) }, live ? "PUBLISHED" : "PUBLISH_FAILED", ctx.now, { reason: "confirmed by the founder", ...(live ? {} : { auto_retry: stopped(day, "founder confirmed the post is not live", ctx.now) }) }), logs: [{ event: live ? "confirm_published" : "confirm_not_published", cut_sha: day.cut?.cut_sha, draft_episode_sha: day.draft?.episode_sha, reason: "founder confirmed after checking the Page" }] });
     }
     case "/takedown": {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(args[0] ?? "")) return say("Usage: /takedown YYYY-MM-DD reason");
