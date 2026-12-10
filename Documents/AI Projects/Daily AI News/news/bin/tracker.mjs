@@ -20,7 +20,7 @@ const DECISION = { APPROVED: "approved", REJECTED: "rejected", REJECTED_TIMEOUT:
 // FB link of a post: the gate's publish result, else a manual post recorded in data/manual-posts.json
 // ({"2026-12-08": {"facebook_id": "...", "note": "..."}}) for days posted outside the gate.
 const fbUrl = (id) => (id ? `https://www.facebook.com/watch/?v=${id}` : "");
-function manualPosts(root) { try { return JSON.parse(readFileSync(join(root, "data", "manual-posts.json"), "utf8")); } catch { return {}; } }
+function manualPosts(root) { try { return JSON.parse(readFileSync(join(root, "data", "manual-posts.json"), "utf8").replace(/^﻿/, "")); /* Windows editors add a BOM */ } catch { return {}; } }
 
 export function collect(root) {
   const stories = [], days = [];
