@@ -437,20 +437,21 @@
     },
     {
       "id": "xai",
-      "outlet": "xAI",
+      "outlet": "xAI (SpaceXSI)",
       "region": "global",
       "tier": 1,
       "gate": "none",
       "kind": "page",
-      "url": "https://x.ai/news",
+      "url": "https://spacexsi.com/news",
       "link_pattern": "^/news/[a-z0-9-]+$",
       "max_items": 8,
-      "enabled": false,
+      "enabled": true,
       "domains": [
+        "spacexsi.com",
         "x.ai"
       ],
       "tz": "+00:00",
-      "reason": "x.ai/news answers 403 and 308-redirects to spacexsi.com/news (xAI is now SpaceXSI; off our allowed domains). Probe 2026-12-10: spacexsi.com/news lists dated articles - switch url/domains/outlet to enable"
+      "note": "x.ai/news 308-redirects here (xAI is now SpaceXSI); covers the Grok models and SpaceX AI news. robots open (2026-12-10)"
     },
     {
       "id": "metaai_blog",
