@@ -29,7 +29,7 @@ function itemLink(it) {
 
 // Dates with no zone are read in the source's own zone (tz: "+08:00" for PH outlets), never the server's.
 export function parseDate(s, tz = "+00:00") {
-  s = s.trim();
+  s = s.trim().replace(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?[+-]\d{2})$/, "$1:00"); // ISO offset without minutes (+08)
   if (!s) return NaN;
   const hasZone = /(?:Z|[+-]\d{2}:?\d{2}|\b(?:GMT|UTC|UT|[ECMP][SD]T|PHT))\s*$/i.test(s);
   if (!hasZone) {
