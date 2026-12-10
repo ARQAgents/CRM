@@ -1,5 +1,5 @@
 {
-  "_note": "gate: none = feed is already on-topic; ai = title+summary must hit ai_terms; ph = Philippine anchor AND (ai_terms OR >=2 ph category hits). Probed live 2026-12-06. domains: the feed and every article link must stay on these registrable domains (redirects included); tz: zone assumed for feed dates that carry none.",
+  "_note": "gate: none = feed is already on-topic; ai = title+summary must hit ai_terms; ph = Philippine anchor AND (ai_terms OR >=2 ph category hits). Probed live 2026-12-06. domains: the feed and every article link must stay on these registrable domains (redirects included); tz: zone assumed for feed dates that carry none. kind: page = listing page (url, link_pattern regex on path, max_items default 8), dates read from each article, undated dropped. role: lead = never a story or outlet; only its outbound links to enabled non-lead tier 1-2 sources become candidates, attributed to that source.",
   "min_working_per_region": 3,
   "sources": [
     {
@@ -326,9 +326,11 @@
       "region": "global",
       "tier": 1,
       "gate": "none",
-      "url": "https://www.anthropic.com/rss.xml",
-      "enabled": false,
-      "reason": "HTTP 404, no official feed (2026-12-06 probe)",
+      "kind": "page",
+      "url": "https://www.anthropic.com/news",
+      "link_pattern": "^/news/[a-z0-9-]+$",
+      "max_items": 8,
+      "enabled": true,
       "domains": [
         "anthropic.com"
       ],
@@ -402,7 +404,7 @@
         "cnbc.com"
       ],
       "tz": "+00:00",
-      "note": "article body is only in JSON-LD articleBody; needs the extractor change (2026-12-10)"
+      "note": "article text sits ~600 KB into the HTML (fixed by HTML_CAP 1 MB); schema.org JSON-LD has no articleBody on probed pages (2026-12-10)"
     },
     {
       "id": "metaai",
@@ -432,6 +434,68 @@
         "news.google.com"
       ],
       "tz": "+08:00"
+    },
+    {
+      "id": "xai",
+      "outlet": "xAI",
+      "region": "global",
+      "tier": 1,
+      "gate": "none",
+      "kind": "page",
+      "url": "https://x.ai/news",
+      "link_pattern": "^/news/[a-z0-9-]+$",
+      "max_items": 8,
+      "enabled": false,
+      "domains": [
+        "x.ai"
+      ],
+      "tz": "+00:00",
+      "reason": "x.ai/news answers 403 and 308-redirects to spacexsi.com/news (xAI is now SpaceXSI; off our allowed domains). Probe 2026-12-10: spacexsi.com/news lists dated articles - switch url/domains/outlet to enable"
+    },
+    {
+      "id": "metaai_blog",
+      "outlet": "Meta AI",
+      "region": "global",
+      "tier": 1,
+      "gate": "none",
+      "kind": "page",
+      "url": "https://ai.meta.com/blog/",
+      "link_pattern": "^/blog/[a-z0-9-]+/?$",
+      "max_items": 8,
+      "enabled": false,
+      "domains": [
+        "meta.com"
+      ],
+      "tz": "+00:00",
+      "reason": "article pages carry no machine-readable date (no article:published_time, JSON-LD or <time>); undated items are dropped, so 0 usable (2026-12-10 probe)"
+    },
+    {
+      "id": "rundown",
+      "outlet": "The Rundown AI",
+      "region": "global",
+      "tier": 3,
+      "gate": "none",
+      "role": "lead",
+      "url": "https://www.therundown.ai/feed",
+      "enabled": true,
+      "domains": [
+        "therundown.ai"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "lastweekinai",
+      "outlet": "Last Week in AI",
+      "region": "global",
+      "tier": 3,
+      "gate": "none",
+      "role": "lead",
+      "url": "https://lastweekin.ai/feed",
+      "enabled": true,
+      "domains": [
+        "lastweekin.ai"
+      ],
+      "tz": "+00:00"
     }
   ]
 }

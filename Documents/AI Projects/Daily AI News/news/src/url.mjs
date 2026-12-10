@@ -12,3 +12,11 @@ export function canonicalize(raw) {
   const q = keep.length ? "?" + keep.map(([k, v]) => `${k}=${v}`).join("&") : "";
   return `${host}${path}${q}`;
 }
+
+// The URL itself minus tracking parameters (utm_*, fbclid, ...) and #fragment; keeps the real host and path.
+export function cleanUrl(raw) {
+  const u = new URL(raw);
+  for (const k of [...u.searchParams.keys()]) if (TRACKING.test(k) || k === "amp" || k === "output") u.searchParams.delete(k);
+  u.hash = "";
+  return u.href;
+}

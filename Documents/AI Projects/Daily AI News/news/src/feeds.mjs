@@ -89,11 +89,11 @@ export async function loadFeed(source, { now, maxAgeMs, net, baseDir }) {
 }
 
 // Run loaders with bounded concurrency.
-export async function loadAll(sources, opts, concurrency = 6) {
+export async function loadAll(sources, opts, concurrency = 6, load = loadFeed) {
   const out = new Array(sources.length);
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(concurrency, sources.length) }, async () => {
-    while (next < sources.length) { const i = next++; out[i] = await loadFeed(sources[i], opts); }
+    while (next < sources.length) { const i = next++; out[i] = await load(sources[i], opts); }
   }));
   return out;
 }

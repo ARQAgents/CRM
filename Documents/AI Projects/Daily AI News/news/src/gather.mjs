@@ -2,6 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadAll } from "./feeds.mjs";
+import { loadSource, expandLeads } from "./pages.mjs";
+import { makeRobots } from "./robots.mjs";
+import { canonicalize } from "./url.mjs";
 import { enrich, cluster, ledgerItem, matchesLedger, titleNorm } from "./cluster.mjs";
 import { passesGate, scoreCluster } from "./score.mjs";
 import { fetchArticle, makeWindow, MIN_USABLE_CHARS } from "./article.mjs";
@@ -82,9 +85,12 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
   const run_id = `${date}-${randomBytes(3).toString("hex")}`;
   mkdirSync(paths.outDir, { recursive: true });
 
-  const feedResults = await loadAll(enabled, { now, maxAgeMs: sc.backfill_days * 24 * H, net, baseDir: fixturesDir });
+  const maxAgeMs = sc.backfill_days * 24 * H;
+  const robots = makeRobots(net);
+  const feedResults = await loadAll(enabled, { now, maxAgeMs, net, baseDir: fixturesDir, robots }, 6, loadSource);
+  const leadIds = new Set(enabled.filter((s) => s.role === "lead").map((s) => s.id));
   const feeds = feedResults.map(({ items, ...r }) => r);
-  const working = (r) => feedResults.filter((f) => f.ok && f.region === r).length;
+  const working = (r) => feedResults.filter((f) => f.ok && f.region === r && !leadIds.has(f.id)).length;
   const min = cfg.sources.min_working_per_region;
   const runLog = { run_id, date, now: iso(now), feeds, disabled_feeds: sources.filter((s) => !s.enabled).map((s) => ({ id: s.id, reason: s.reason })), working: { global: working("global"), ph: working("ph") } };
   for (const f of feeds) if (!f.ok) log.warn(`feed failed: ${f.id}: ${f.error}`);
@@ -95,7 +101,16 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
 
   const stop = new Set(cfg.stoplist.stop);
   const seen = new Map();
-  for (const r of feedResults) for (const it of r.items) { const k = `${it.source}|${it.url}`; if (!seen.has(k)) seen.set(k, enrich(it, stop)); }
+  for (const r of feedResults) if (!leadIds.has(r.id)) for (const it of r.items) { const k = `${it.source}|${it.url}`; if (!seen.has(k)) seen.set(k, enrich(it, stop)); }
+  // lead sources are never stories or outlets: only the publisher links they point to become candidates
+  const leadRes = feedResults.filter((r) => leadIds.has(r.id) && r.ok).map((r) => ({ ...r, source: sources.find((s) => s.id === r.id) }));
+  let leadStats = null;
+  if (leadRes.length) {
+    const seenCanon = new Set([...seen.values()].map((i) => canonicalize(i.url)));
+    const led = await expandLeads(leadRes, { sources, seenCanon, now, maxAgeMs, net, robots, log });
+    leadStats = led.stats;
+    for (const it of led.items) { const k = `${it.source}|${it.url}`; if (!seen.has(k)) seen.set(k, enrich(it, stop)); }
+  }
   const items = [...seen.values()];
 
   // ledger: drafted/published within 30 days block a story; --force lets this date's own drafted rows through
@@ -147,7 +162,7 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
     items_in_window_or_backfill: items.length, fresh: res.fresh, passed_gate: res.passed, clusters: res.all.length + res.drops.ledger + res.drops.tier3_only, drops: res.drops, gate_drop_samples: res.samples,
     candidates: { global: byRegion("global").length, ph: byRegion("ph").length }, shortlist: shortlist.length, reserves: reserves.length,
     article_fetch: { ...text_status, no_source_text: g.dropped.length + p.dropped.length },
-    backfilled, ms: Date.now() - t0,
+    leads: leadStats, backfilled, ms: Date.now() - t0,
   };
   writeJson(join(paths.outDir, "run.log.json"), { ...runLog, gather: summary, warnings: log.warnings });
   return { gather: gatherOut, summary, feeds };
