@@ -25,3 +25,15 @@ test("tracker csv: Excel BOM, quotes commas/quotes/newlines", () => {
   assert.ok(out.startsWith("﻿a,b\r\n"));
   assert.ok(out.includes('"x, ""y""","line\nbreak"'));
 });
+
+test("tracker: Facebook link from the publish result; a manual post (data/manual-posts.json) counts as posted", () => {
+  const root = mkdtempSync(join(tmpdir(), "trk-"));
+  mkdirSync(join(root, "gate", "arq-en"), { recursive: true }); mkdirSync(join(root, "data"));
+  const st = [{ id: "a", sid6: "aaaaaa", status: "APPROVED" }];
+  writeFileSync(join(root, "gate", "arq-en", "2026-12-08.json"), JSON.stringify({ date: "2026-12-08", phase: "RENDER_FAILED", cut: { approved_ids: ["a"] }, stories: st }));
+  writeFileSync(join(root, "gate", "arq-en", "2026-12-10.json"), JSON.stringify({ date: "2026-12-10", phase: "PUBLISHED", cut: { approved_ids: ["a"] }, publish: { post_id: "p", result: { facebook: { ok: true, id: "222" } } }, stories: st }));
+  writeFileSync(join(root, "data", "manual-posts.json"), JSON.stringify({ "2026-12-08": { facebook_id: "111" } }));
+  const { stories, days } = collect(root);
+  assert.deepEqual(days.map((d) => [d.date, d.posted, d.facebook_url]), [["2026-12-08", "yes (manual)", "https://www.facebook.com/watch/?v=111"], ["2026-12-10", "yes", "https://www.facebook.com/watch/?v=222"]]);
+  assert.deepEqual(stories.map((s) => s.posted), ["yes", "yes"]);
+});
