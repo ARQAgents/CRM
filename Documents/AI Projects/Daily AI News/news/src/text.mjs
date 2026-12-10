@@ -96,7 +96,7 @@ export const UNITS = {
   hz: "hz", mhz: "mhz", ghz: "ghz", kg: "kg", km: "km", x: "x", s: "s",
 };
 const NUM_RE = /(?<![\p{L}\p{N}.])(?:(₱|php\.?|p(?=\d)|\$|us\$|usd|€|eur|£)\s?)?(\d+(?:\.\d+)?)(\p{L}*)/gu;
-const T_SCALE = /^\s?(thousand|million|billion|trillion|libo|milyon|bilyon)(?![\p{L}])/u;
+const T_SCALE = /^[\s-]?(thousand|million|billion|trillion|libo|milyon|bilyon)(?![\p{L}])/u;
 const T_PCT = /^[\s-]?(%|percent|per cent|porsyento|porsiyento)(?![\p{L}])/u;
 const T_CUR = /^[\s-]?(pesos?|piso|dollars?|usd|php|euros?)(?![\p{L}])/u;
 const T_UNIT = /^[\s-]?([\p{L}]+)(?![\p{L}])/u;

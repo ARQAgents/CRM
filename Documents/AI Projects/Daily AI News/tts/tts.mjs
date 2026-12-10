@@ -40,6 +40,9 @@ const TAGLISH_SKIP = new Set(["Cebu", "Iloilo"]);
 export function normalize(text, lang = "en") {
   let t = text
     .replace(/https?:\/\/\S+/g, "")
+    // PH press writes pesos as P1-trillion / Php500: make it ₱ so it is read "1 trillion pesos", not the letter P. P2P stays.
+    .replace(/(?<![\p{L}\d])(?:P|Php|PHP)\s?(?=\d[\d,.]*(?:[KMBT](?![\p{L}\d])|-?\s?(?:trillion|billion|million|thousand)|(?![\p{L}\d])))/gu, "₱")
+    .replace(/(\d)-(trillion|billion|million|thousand)\b/gi, "$1 $2")
     .replace(/(\d),(?=\d{3}\b)/g, "$1")                      // 1,200 -> 1200
     .replace(/(?<=^|\s)([A-HJ-UW-Z])\.(?=\s+[A-Z])/g, "$1")  // middle initial "Juan M. Cruz": no period, read as a letter
     .replace(/(\d)\s?(GW|MW)\b/g, (_, d, u) => `${d} ${u === "GW" ? "gigawatts" : "megawatts"}`)
@@ -50,9 +53,9 @@ export function normalize(text, lang = "en") {
     .trim();
   if (lang !== "taglish") { // Taglish money/percent are spelled out by numbers.mjs, in the language of the sentence
     t = t
-      .replace(/₱\s?(\d[\d.]*)\s*(trillion|billion|million|thousand)?/gi, (_, n, u) => `${n}${u ? " " + u : ""} pesos`)
-      .replace(/\bPHP\s?(\d[\d.]*)\s*(trillion|billion|million|thousand)?/g, (_, n, u) => `${n}${u ? " " + u : ""} pesos`)
-      .replace(/\$\s?(\d[\d.]*)\s*(trillion|billion|million|thousand)?/gi, (_, n, u) => `${n}${u ? " " + u : ""} dollars`)
+      .replace(/₱\s?(\d[\d.]*)(?:\s*(trillion|billion|million|thousand))?/gi, (_, n, u) => `${n}${u ? " " + u : ""} pesos`)
+      .replace(/\bPHP\s?(\d[\d.]*)(?:\s*(trillion|billion|million|thousand))?/g, (_, n, u) => `${n}${u ? " " + u : ""} pesos`)
+      .replace(/\$\s?(\d[\d.]*)(?:\s*(trillion|billion|million|thousand))?/gi, (_, n, u) => `${n}${u ? " " + u : ""} dollars`)
       .replace(/(\d)\s?%/g, "$1 percent");
   }
   for (const [from, to] of loadLexicon()) {
