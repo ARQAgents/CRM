@@ -22,9 +22,9 @@ export async function fakePoster({ now = () => Date.now() } = {}) {
         if (Date.parse(j.when) <= now()) return reply(400, { error: "when must be in the future" });
         st.postCount++;
         const post = { id: `p${st.postCount}`, status: "scheduled", platforms: j.platforms, caption: j.caption, media: j.media, page: j.page, when: j.when, results: {} };
-        st.posts.push(post); return reply(200, post);
+        st.posts.push(post); if (st.storeThen) return reply(st.storeThen, { error: "stored, but the answer is an error" }); return reply(200, post);
       }
-      if (req.method === "GET" && req.url === "/api/posts") return reply(200, st.posts);
+      if (req.method === "GET" && req.url === "/api/posts") return reply(200, st.hideList ? [] : st.posts);
       const del = /^\/api\/posts\/([^/]+)$/.exec(req.url);
       if (req.method === "DELETE" && del) { const i = st.posts.findIndex((p) => p.id === del[1]); if (i < 0) return reply(404, { error: "no such post" }); st.onDelete?.(); if (st.deleteFails) return reply(500, { error: "boom" }); st.posts.splice(i, 1); return reply(200, { ok: true }); }
       reply(404, { error: "not found" });

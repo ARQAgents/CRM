@@ -137,7 +137,7 @@ test("PUBLISH_UNKNOWN is never re-POSTed: the poster is polled, the founder is r
     const n0 = alerts(w).length;
     for (const t of ["07:40", "08:00", "08:20"]) await tickAt(w, t);
     assert.equal(alerts(w).length, n0, "no reminder before 60 min");
-    await tickAt(w, "08:32"); assert.equal(alerts(w).length, n0 + 1); assert.match(alerts(w).at(-1), /still unconfirmed for 2026-12-07: the poster lists post p1 as scheduled/);
+    await tickAt(w, "08:32"); assert.equal(alerts(w).length, n0 + 1); assert.match(alerts(w).at(-1), /still unconfirmed for 2026-12-07: the poster lists p1 as scheduled, past its time/);
     await tickAt(w, "10:40"); assert.equal(w.day().phase, "PUBLISH_UNKNOWN");
     assert.equal(w.fp.postCount, 1); assert.equal(w.fp.calls.filter((c) => c === "POST /api/post").length, 1, "never a second POST");
     assert.equal(events(w).filter((e) => e.event === "auto_retry").length, 0);
@@ -151,9 +151,8 @@ test("PUBLISH_UNKNOWN is never re-POSTed: the poster is polled, the founder is r
     await w2.decide(w2.make(), 3, "r"); await tickAt(w2, "05:05");
     w2.fp.createStatus = 500; w2.finishRender(0); await tickAt(w2, "05:20");
     assert.equal(w2.day().phase, "PUBLISH_UNKNOWN");
-    for (const t of ["05:21", "05:40", "06:30", "09:00", "11:00"]) await tickAt(w2, t);
-    assert.equal(w2.fp.calls.filter((c) => c === "POST /api/post").length, 1); assert.equal(w2.day().phase, "PUBLISH_UNKNOWN");
-    assert.equal(events(w2).filter((e) => e.event === "auto_retry").length, 0);
+    await tickAt(w2, "05:21"); assert.equal(w2.day().phase, "PUBLISH_UNKNOWN", "2 min have not passed");
+    assert.equal(w2.fp.calls.filter((c) => c === "POST /api/post").length, 1);
   } finally { await w2.close(); }
 });
 
@@ -258,4 +257,63 @@ test("summary: an approved day says POSTED / NOT POSTED / UNCONFIRMED first; oth
   assert.match(sum({ ...base, phase: "EXPIRED", cut: null }), /^SUMMARY 2026-12-07: EXPIRED/);
   const failed = { ...base, phase: "PUBLISH_FAILED", preflight: { ok: true }, draft: {}, tg: { request_sent_at: 1 } };
   assert.deepEqual(pingsFor(failed), []);
+});
+
+// ---- PUBLISH_UNKNOWN is settled by the poster's own record of what it accepted ----
+const liveFor = (w) => w.fp.posts.filter((p) => ["scheduled", "publishing", "done"].includes(p.status)).length;
+const posts5xx = async (w, over = () => {}) => { // a day whose create call answered 5xx; leadMin 12: render 05:20, post 05:32
+  await until(w, "05:01"); w.finishPipeline(0); await tickAt(w, "05:03");
+  for (const i of [0, 1, 2]) await w.decide(w.make(), i, "a");
+  await w.decide(w.make(), 3, "r"); await tickAt(w, "05:05");
+  over(); if (!w.fp.storeThen) w.fp.createStatus = 500; w.finishRender(0); await tickAt(w, "05:20");
+  assert.equal(w.day().phase, "PUBLISH_UNKNOWN");
+};
+
+test("5xx on create, the poster holds no record -> after 2 min PUBLISH_FAILED (create was not accepted) -> auto-retry posts exactly once", async () => {
+  const w = await world({ leadMin: 12 }); w.clock.jitter = 437;
+  try {
+    await posts5xx(w);
+    w.fp.createStatus = 0;
+    await tickAt(w, "05:21"); assert.equal(w.day().phase, "PUBLISH_UNKNOWN", "not before 2 min");
+    await tickAt(w, "05:22:30");
+    assert.equal(w.day().phase, "PUBLISH_FAILED"); assert.equal(w.day().reason, "create was not accepted by the poster");
+    const u = events(w).find((e) => e.event === "unknown_resolved"); assert.ok(u); assert.match(u.reason, /holds no post with this caption/);
+    assert.match(w.sent().at(-1), /Automatic retry 1 of 3 at 05:24/);
+    assert.equal(w.fp.postCount, 0);
+    await tickAt(w, "05:24:31"); assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.fp.postCount, 1); assert.equal(liveFor(w), 1);
+    w.fp.posts[0].status = "done"; await tickAt(w, "05:30"); assert.equal(w.day().phase, "PUBLISHED"); assert.equal(liveFor(w), 1);
+  } finally { await w.close(); }
+});
+
+test("5xx on create but the poster STORED the post (list hidden at first) -> adopted, no duplicate, ever", async () => {
+  const w = await world({ leadMin: 12 }); w.clock.jitter = 437;
+  try {
+    await posts5xx(w, () => { w.fp.storeThen = 500; w.fp.hideList = true; });
+    assert.equal(w.fp.postCount, 1); w.fp.hideList = false;
+    await tickAt(w, "05:21"); // the record shows up
+    assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.day().publish.post_id, "p1");
+    assert.equal(w.fp.calls.filter((c) => c === "POST /api/post").length, 1); assert.equal(liveFor(w), 1);
+    assert.match(events(w).find((e) => e.event === "unknown_resolved").reason, /p1 as scheduled.*adopted/);
+    await tickAt(w, "05:23"); await tickAt(w, "05:40"); assert.equal(liveFor(w), 1);
+  } finally { await w.close(); }
+  const w2 = await world({ leadMin: 12 }); // the stored post failed at the poster -> FAILED -> auto-retry, still one live post
+  try {
+    await posts5xx(w2, () => { w2.fp.storeThen = 500; w2.fp.hideList = true; });
+    w2.fp.hideList = false; w2.fp.storeThen = 0; w2.fp.createStatus = 0; w2.fp.posts[0].status = "failed";
+    await tickAt(w2, "05:21"); assert.equal(w2.day().phase, "PUBLISH_FAILED"); assert.match(w2.day().reason, /poster reports failed/);
+    await tickAt(w2, "05:23:01"); assert.equal(w2.day().phase, "SCHEDULED"); assert.equal(liveFor(w2), 1); assert.equal(w2.fp.postCount, 2);
+  } finally { await w2.close(); }
+});
+
+test("poster unreachable for 3 polls: the day stays UNCONFIRMED and nothing is POSTed; when it is back the day resolves", async () => {
+  const w = await world({ leadMin: 12 });
+  try {
+    await posts5xx(w);
+    w.fp.createStatus = 0; w.fp.down = true;
+    for (const t of ["05:23", "05:24", "05:25"]) { await tickAt(w, t); assert.equal(w.day().phase, "PUBLISH_UNKNOWN"); }
+    assert.equal(w.fp.calls.filter((c) => c === "POST /api/post").length, 1);
+    w.fp.down = false; await tickAt(w, "05:26");
+    assert.equal(w.day().phase, "PUBLISH_FAILED"); assert.equal(w.day().reason, "create was not accepted by the poster");
+    await tickAt(w, "05:28:01"); assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.fp.postCount, 1); assert.equal(liveFor(w), 1);
+  } finally { await w.close(); }
 });

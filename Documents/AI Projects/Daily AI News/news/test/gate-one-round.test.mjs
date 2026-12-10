@@ -571,11 +571,11 @@ test("2: a 4xx answer to the create call is a definite refusal -> PUBLISH_FAILED
     w2.fp.createStatus = 500; w2.finishRender(0); await tickAt(w2, "05:20");
     const creates = () => w2.fp.calls.filter((c) => c === "POST /api/post").length;
     assert.equal(w2.day().phase, "PUBLISH_UNKNOWN", "a server error proves nothing: the post may exist; the poster does not list it, so the founder decides"); assert.equal(creates(), 1);
-    for (const t of ["05:21", "05:22", "05:25"]) await tickAt(w2, t);
-    assert.equal(creates(), 1, "no second POST on later ticks");
+    for (const t of ["05:20:30", "05:21"]) await tickAt(w2, t); // inside the first 2 minutes the poster's empty list proves nothing yet
+    assert.equal(w2.day().phase, "PUBLISH_UNKNOWN"); assert.equal(creates(), 1, "no second POST on later ticks");
     w2.fp.createStatus = 0; await w2.text(w2.make(), "/retry"); assert.match(w2.sent().at(-1), /Not retrying: the outcome is unconfirmed/);
     await w2.text(w2.make(), "/confirm-not-published"); assert.equal(w2.day().phase, "PUBLISH_FAILED");
-    await w2.text(w2.make(), "/retry"); await tickAt(w2, "05:26");
+    await w2.text(w2.make(), "/retry"); await tickAt(w2, "05:21:30");
     assert.equal(w2.day().phase, "SCHEDULED"); assert.equal(creates(), 2, "only after the founder said it does not exist");
   } finally { await w2.close(); }
 });

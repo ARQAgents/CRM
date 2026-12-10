@@ -739,9 +739,13 @@ export function createGate(deps) {
     return true;
   }
   // A live post for this cut is already on the poster (the create call whose answer was lost, a post the re-check wrongly gave up on): adopt it, never post a second one.
-  async function adoptLive(day, post, n) {
+  // The day's publish record pointing at a post that already exists on the poster.
+  function adoptedPublish(day, post) {
     const now = clock(), pub = day.publish ?? {}, t = Date.parse(post.when);
-    const publish = { ...pub, post_id: post.id, when_ms: Number.isFinite(t) ? toSec(t) : now, caption_sha: day.cut.caption_sha, upload_file: post.media?.file ?? pub.upload_file ?? null, intent_at: pub.intent_at ?? now, recheck_at: now, last_poll_at: null, last_error: null, retry_when: null, adopted: true };
+    return { ...pub, post_id: post.id, when_ms: Number.isFinite(t) ? toSec(t) : now, caption_sha: day.cut.caption_sha, upload_file: post.media?.file ?? pub.upload_file ?? null, intent_at: pub.intent_at ?? now, recheck_at: now, last_poll_at: null, last_error: null, retry_when: null, adopted: true };
+  }
+  async function adoptLive(day, post, n) {
+    const publish = adoptedPublish(day, post);
     audit(day.date, { event: "auto_retry", reason: oneLine(`attempt ${n} of ${AUTO_N}: post ${post.id} (${post.status}) already exists on the poster; adopted, nothing posted again`, 300), cut_sha: day.cut.cut_sha, mp4_sha256: day.render.mp4_sha }, true);
     const ar = { ...day.auto_retry, attempts: n, next_at: null };
     if (post.status === "done") {
@@ -757,21 +761,47 @@ export function createGate(deps) {
     await alert(`NOT POSTED ${day.date}: ${ar.last_reason}. ${ar.attempts} automatic retries failed. Send /retry to post it now, or /hold to stop. Next reminder in 60 minutes; the gate stops at ${clockText(windowEnd(ar))}.`);
     return false;
   }
-  // PUBLISH_UNKNOWN: a post may exist, so nothing is ever posted again. The poster is asked whether it went out; the founder is reminded hourly.
+  // PUBLISH_UNKNOWN. The poster is the only publisher to the Page and keeps a record of every post it accepted, so its list settles the question:
+  // a post with this cut's caption exists -> follow it (done -> PUBLISHED, still due -> SCHEDULED, failed/missed -> PUBLISH_FAILED, then auto-retry);
+  // the list answers and holds none, 2+ min after the ambiguous create -> nothing was accepted -> PUBLISH_FAILED. Nothing is ever POSTed from here.
+  // Only an unreachable poster (or a post that is overdue / partial) leaves the day unconfirmed, with an hourly reminder.
   async function pollUnknown(day) {
     const now = clock(), u = day.unknown ?? {};
     const d = save({ ...day, unknown: { ...u, polled_at: now } });
-    let live = null;
-    try { live = await poster.findLive({ captionSha: day.publish?.caption_sha ?? day.cut.caption_sha }); } catch (e) { log({ evt: "unknown_poll_failed", date: day.date, msg: redactErr(e.message) }); }
-    if (live?.status === "done") {
-      audit(day.date, { event: "published", cut_sha: day.cut.cut_sha, reason: `post ${live.id} (found on the poster)` }, true);
-      go(d, "PUBLISHED", { ...reopen(d), reason: "found on the poster", publish: { ...d.publish, post_id: live.id, result: live.results ?? null } });
-      await quiet(() => say(`The poster reports post ${live.id} for ${day.date} as done. The day is PUBLISHED.`), "unknown resolved");
-      return true;
+    const cs = day.publish?.caption_sha ?? day.cut.caption_sha;
+    let posts = null;
+    try { posts = (await poster.listPosts()).filter((p) => captionSha(p.caption ?? "") === cs); } catch (e) { log({ evt: "unknown_poll_failed", date: day.date, msg: redactErr(e.message) }); }
+    const say1 = (text) => quiet(() => say(text), "unknown resolved");
+    const resolved = (how) => audit(day.date, { event: "unknown_resolved", reason: oneLine(how, 300), cut_sha: day.cut.cut_sha }, true);
+    if (posts) {
+      const pick = (st) => posts.find((p) => p.status === st);
+      const live = pick("done") ?? pick("publishing") ?? pick("scheduled");
+      if (live?.status === "done") {
+        resolved(`poster lists post ${live.id} as done`);
+        audit(day.date, { event: "published", cut_sha: day.cut.cut_sha, reason: `post ${live.id} (found on the poster)` }, true);
+        go(d, "PUBLISHED", { ...reopen(d), reason: "found on the poster", publish: { ...adoptedPublish(d, live), result: live.results ?? null } });
+        await say1(`The poster reports post ${live.id} for ${day.date} as done. The day is PUBLISHED.`);
+        return true;
+      }
+      if (live && Date.parse(live.when) > now) { // still due: follow it
+        resolved(`poster lists post ${live.id} as ${live.status}, due ${isoManila(Date.parse(live.when))}; adopted`);
+        go(d, "SCHEDULED", { ...reopen(d), publish: adoptedPublish(d, live) });
+        await say1(`The post for ${day.date} is on the poster (${live.id}, ${live.status}). Adopted it; nothing was posted again.`);
+        return true;
+      }
+      const none = !posts.length && now >= (day.phase_started_at ?? 0) + 2 * MIN; // the create is at least 2 min old and the list does not hold it
+      const dead = posts.length && !live && posts.every((p) => ["failed", "missed"].includes(p.status));
+      if (none || dead) {
+        const reason = none ? "create was not accepted by the poster" : `poster reports ${posts.map((p) => p.status).join(", ")}`;
+        resolved(none ? "poster answered the list call and holds no post with this caption, 2+ min after the create: nothing was accepted" : reason);
+        go(d, "PUBLISH_FAILED", { ...reopen(d), reason });
+        await say1(`${day.date}: ${reason}. The outcome is now known: nothing is live. The automatic retry takes over.`);
+        return true;
+      }
     }
     if (now - (u.alert_at ?? day.phase_started_at ?? 0) >= UNKNOWN_ALERT_EVERY_MS) {
       save({ ...d, unknown: { ...d.unknown, alert_at: now } });
-      await alert(`still unconfirmed for ${day.date}: ${live ? `the poster lists post ${live.id} as ${live.status}` : "the poster does not list a post for it"}. Check the Facebook Page, then send /confirm-published or /confirm-not-published.`);
+      await alert(`still unconfirmed for ${day.date}: ${posts ? (posts.length ? `the poster lists ${posts.map((p) => `${p.id} as ${p.status}`).join(", ")}, past its time` : "the poster lists no post yet") : "the poster cannot be reached"}. Check the Facebook Page, then send /confirm-published or /confirm-not-published.`);
     }
     return false;
   }

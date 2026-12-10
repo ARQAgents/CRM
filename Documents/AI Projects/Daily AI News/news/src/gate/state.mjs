@@ -15,7 +15,7 @@ export const DAY_TRANSITIONS = {
   RENDERING: ["RENDERED", "CUT_PROPOSED", "AWAITING_APPROVAL", "RENDER_FAILED", ...SKIP_OK],
   RENDERED: ["SCHEDULED", "AWAITING_APPROVAL", "PUBLISH_FAILED", "PUBLISH_UNKNOWN", ...SKIP_OK],
   SCHEDULED: ["PUBLISHED", "PUBLISH_FAILED", "PUBLISH_UNKNOWN", "HELD", "TAKEN_DOWN"],
-  PUBLISH_UNKNOWN: ["PUBLISHED", "PUBLISH_FAILED"], // only the founder resolves it: /confirm-published or /confirm-not-published
+  PUBLISH_UNKNOWN: ["PUBLISHED", "PUBLISH_FAILED", "SCHEDULED"], // the founder (/confirm-published, /confirm-not-published) or the poster's own post list resolves it
   PUBLISHED: ["TAKEN_DOWN"],
   PUBLISH_FAILED: ["RENDERED", "SCHEDULED", "PUBLISHED", "TAKEN_DOWN"], // RENDERED = /retry or an automatic retry (only when the outcome is known: never after PUBLISH_UNKNOWN); SCHEDULED/PUBLISHED = a live post for this cut was found on the poster and adopted
   HELD: ["TAKEN_DOWN"],
