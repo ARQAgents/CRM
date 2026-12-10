@@ -898,3 +898,17 @@ test("a post adopted after a lost response is flagged adopted, and a throwing lo
     assert.ok(w2.sent().some((t) => t.startsWith("ALERT: sending the video of the full draft failed")), "the founder still hears about it");
   } finally { process.off("unhandledRejection", onRej); await w2.close(); }
 });
+
+test("2026-12-10: a real clock (ms past the second) — the 5-minute path posts; the re-check does not delete the gate's own post", async () => {
+  const w = await world({ leadMin: 12 });
+  try {
+    w.clock.jitter = 437;
+    await deliveredPreview(w);
+    await decideAll(w, ALL, "05:10");
+    assert.equal(w.day().phase, "SCHEDULED");
+    assert.equal(w.day().publish.when_ms % 1000, 0, "the post time is whole seconds, as the poster keeps it");
+    for (const t of ["05:11", "05:12", "05:13", "05:14"]) await tickAt(w, t);
+    assert.equal(w.day().phase, "SCHEDULED", w.day().phase_reason ?? "");
+    assert.equal(w.fp.posts.length, 1); assert.equal(w.fp.posts[0].status, "scheduled", "the post is still there");
+  } finally { await w.close(); }
+});
