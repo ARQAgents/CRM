@@ -9,6 +9,16 @@ export const WATCHDOG_AFTER_MS = 15 * MIN;
 export const UNKNOWN_ALERT_EVERY_MS = 60 * MIN;
 const NOOP = { do: "noop" };
 
+// The ONE predicate that says a poster record proves "nothing went out" (so a retry may replace it). Real poster semantics: "missed" is set only when its ticker skips
+// a post that is >30 min late WITHOUT trying it (no results: nothing was sent); a real "failed" always carries an explicit {ok:false} for every platform it tried.
+// Anything else (failed with empty or partial results, partial, done, publishing, scheduled) is not proof.
+const hasId = (r) => r?.id != null || r?.post_id != null || r?.permalink != null;
+export function cleanFailure(post) {
+  const rs = post?.results ?? {};
+  if (post?.status === "missed") return Object.values(rs).every((r) => r?.ok !== true && !hasId(r));
+  if (post?.status === "failed") return Array.isArray(post.platforms) && post.platforms.length > 0 && post.platforms.every((p) => rs[p]?.ok === false && !hasId(rs[p]));
+  return false;
+}
 export const windowEnd = (ar) => ar.orig_when + AUTO_WINDOW_MS;
 
 // PUBLISH_FAILED, not finalized. An action, NOOP while retries are pending or being escalated, null once the automation is done with the day.

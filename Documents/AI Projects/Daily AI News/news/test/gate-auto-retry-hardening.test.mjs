@@ -303,3 +303,61 @@ test("the PUBLISHED message omits the post id when there is none (no 'Post null'
     assert.ok(m); assert.doesNotMatch(m, /Post null|Post undefined/);
   } finally { await w.close(); }
 });
+
+test("V: only a record that proves nothing went out is retried (one shared predicate, used by the poller and by read-before-replace)", async () => {
+  const cases = [
+    ["failed + empty results", { status: "failed", results: {} }, "PUBLISH_UNKNOWN"],
+    ["failed + a platform without an entry", { status: "failed", platforms: ["facebook", "instagram"], results: { facebook: { ok: false, error: "x" } } }, "PUBLISH_UNKNOWN"],
+    ["failed + ok:false but an id", { status: "failed", results: { facebook: { ok: false, id: "1_2" } } }, "PUBLISH_UNKNOWN"],
+    ["partial", { status: "partial", results: { facebook: { ok: true, id: "1_2" } } }, "PUBLISH_UNKNOWN"],
+    ["missed + empty results (the ticker skipped it)", { status: "missed", results: {} }, "RETRIED"],
+    ["missed + an id", { status: "missed", results: { facebook: { id: "1_2" } } }, "PUBLISH_UNKNOWN"],
+    ["failed + every platform ok:false", { status: "failed", results: { facebook: { ok: false, error: "token expired" } } }, "RETRIED"],
+  ];
+  for (const [name, rec, want] of cases) { // poller path (the same predicate guards read-before-replace, see the test below)
+    const w = await jittered();
+    try {
+      await toScheduled(w);
+      Object.assign(w.fp.posts[0], rec); w.fp.posts[0].results = rec.results; await tickAt(w, "07:00:30");
+      if (want === "RETRIED") { assert.equal(w.day().phase, "PUBLISH_FAILED", name); await tickAt(w, "07:02:31"); assert.equal(w.day().phase, "SCHEDULED", name); assert.equal(posts(w), 2, name); }
+      else { assert.equal(w.day().phase, want, name); await tickAt(w, "07:02:31"); await tickAt(w, "07:12"); assert.equal(posts(w), 1, name); }
+      assert.ok(live(w) <= 1, name);
+    } finally { await w.close(); }
+  }
+});
+
+test("cleanFailure is the single predicate", async () => {
+  const { cleanFailure } = await import("../src/gate/autoretry.mjs");
+  const P = (o) => ({ platforms: ["facebook"], results: {}, ...o });
+  assert.equal(cleanFailure(P({ status: "failed" })), false);
+  assert.equal(cleanFailure(P({ status: "failed", results: { facebook: { ok: false } } })), true);
+  assert.equal(cleanFailure(P({ status: "failed", platforms: [], results: {} })), false);
+  assert.equal(cleanFailure(P({ status: "missed" })), true);
+  assert.equal(cleanFailure(P({ status: "missed", results: { facebook: { ok: true } } })), false);
+  for (const status of ["scheduled", "publishing", "partial", "done"]) assert.equal(cleanFailure(P({ status, results: { facebook: { ok: false } } })), false, status);
+});
+
+test("V (read-before-replace): a failed record with empty results is not replaced when a retry runs later", async () => {
+  const w = await jittered();
+  try {
+    await toScheduled(w);
+    w.fp.posts[0].status = "failed"; await tickAt(w, "07:00:30"); // clean at the poller: retry planned
+    w.fp.posts[0].results = {}; // the record is now unreadable as a failure (e.g. a different poster version)
+    await tickAt(w, "07:02:31");
+    assert.equal(w.day().phase, "PUBLISH_UNKNOWN"); assert.equal(posts(w), 1); assert.ok(!w.fp.calls.some((c) => c.startsWith("DELETE")));
+  } finally { await w.close(); }
+});
+
+test("F residual: the /confirm-not-published reply warns that the list can lag; confirmed_absent_id is honoured only for that post", async () => {
+  const w = await jittered();
+  try {
+    await toScheduled(w);
+    w.fp.posts[0].status = "failed"; Object.assign(w.fp.posts[0], { results: { facebook: { ok: true, id: "1_2" } } }); await tickAt(w, "07:00:30");
+    assert.equal(w.day().phase, "PUBLISH_UNKNOWN");
+    w.fp.posts.splice(0); await w.text(w.make(), "/confirm-not-published");
+    assert.equal(w.sent().at(-1), "The poster list shows nothing for this day, but it can lag. Check the Facebook Page and the poster dashboard before /retry.");
+    assert.equal(w.day().publish.confirmed_absent_id, "p1");
+    // another post id is not covered by that confirmation
+    const d = w.day(); assert.notEqual(d.publish.confirmed_absent_id, "p2");
+  } finally { await w.close(); }
+});

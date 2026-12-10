@@ -31,7 +31,7 @@ export const retryDeadline = (day, cfg) => (day.auto_retry ? windowEnd(day.auto_
 // -> {error} (the text to tell the founder) or {day} (reopened, post time 2 minutes from now; schedulePublish re-verifies and never posts blind).
 // The founder's "it is NOT live", after the gate has seen a readable poster list with no post for this day: the day is PUBLISH_FAILED, the earlier post is known to be absent.
 export function confirmNotPublished(day, now) {
-  return { day: transition({ ...day, ...reopen(day), publish: { ...day.publish, confirmed_absent: true } }, "PUBLISH_FAILED", now, { reason: "confirmed by the founder", auto_retry: stopped(day, "founder confirmed the post is not live", now) }), logs: [{ event: "confirm_not_published", cut_sha: day.cut?.cut_sha, draft_episode_sha: day.draft?.episode_sha, reason: "founder confirmed after checking the Page; the poster lists no post for this day" }] };
+  return { day: transition({ ...day, ...reopen(day), publish: { ...day.publish, confirmed_absent_id: day.publish?.post_id ?? "none" } }, "PUBLISH_FAILED", now, { reason: "confirmed by the founder", auto_retry: stopped(day, "founder confirmed the post is not live", now) }), logs: [{ event: "confirm_not_published", cut_sha: day.cut?.cut_sha, draft_episode_sha: day.draft?.episode_sha, reason: "founder confirmed after checking the Page; the poster lists no post for this day" }] };
 }
 export const retryLeadMs = (day) => holdLeadMs(day) + 180e3; // a retry posts this far ahead, so /hold still works for 3 minutes after it was set
 // "Posting at 07:07 — send /hold before 07:05 to stop it." (the real cutoff)

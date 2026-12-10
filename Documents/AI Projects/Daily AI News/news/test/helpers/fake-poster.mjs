@@ -21,7 +21,8 @@ export async function fakePoster({ now = () => Date.now() } = {}) {
         if (!st.uploads.has(j.media?.file)) return reply(400, { error: "unknown file" });
         if (Date.parse(j.when) <= now()) return reply(400, { error: "when must be in the future" });
         st.postCount++;
-        const post = { id: `p${st.postCount}`, status: "scheduled", platforms: j.platforms, caption: j.caption, media: j.media, page: j.page, when: j.when, results: {} };
+        let status = "scheduled"; // like the real poster, a post that failed carries an explicit {ok:false} for its platform (tests that want another record overwrite results)
+        const post = { id: `p${st.postCount}`, get status() { return status; }, set status(v) { status = v; if (v === "failed" && !Object.keys(this.results).length) this.results = Object.fromEntries(this.platforms.map((p) => [p, { ok: false, error: "injected failure" }])); }, platforms: j.platforms, caption: j.caption, media: j.media, page: j.page, when: j.when, results: {} };
         st.posts.push(post); if (st.storeThen) return reply(st.storeThen, { error: "stored, but the answer is an error" }); return reply(200, post);
       }
       if (req.method === "GET" && req.url === "/api/posts") return st.badList ? reply(200, { ok: true }) : reply(200, st.hideList ? [] : st.posts);
