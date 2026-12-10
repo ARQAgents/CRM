@@ -108,9 +108,9 @@ export async function fetchArticle(url, opts = {}) {
   return res;
 }
 
-async function fetchPage(url, { net, domains, rssContent = "", timeoutMs = 10000, allowLd = false } = {}) {
+async function fetchPage(url, { net, domains, rssContent = "", timeoutMs = 10000, allowLd = false, sameHost = false } = {}) {
   let r;
-  try { r = await fetchLimited(url, { net, domains, kind: "article", timeoutMs, maxBytes: 1_000_000, retries: 1 }); }
+  try { r = await fetchLimited(url, { net, domains, kind: "article", timeoutMs, maxBytes: 1_000_000, retries: 1, sameHost }); }
   catch (e) {
     if (e.rejected) return { status: "error", reason: `rejected: ${e.message}`, text: "" };
     const timeout = e?.name === "TimeoutError" || e?.name === "AbortError";

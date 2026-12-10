@@ -1,6 +1,7 @@
 node_modules/
 out/
 data/ledger.jsonl
+data/page-dates.json
 data/llm-spend.json
 data/llm-spend.json.tmp
 data/llm-spend.init

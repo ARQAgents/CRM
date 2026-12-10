@@ -98,8 +98,8 @@ function defaultTransport(url, { ip, timeoutMs, maxBytes }) {
 
 export const realNet = { resolve: defaultResolve, transport: defaultTransport };
 
-// GET with hop-by-hop validation. kind: "article" | "feed". Returns {status, text, url}. Throws Rejected on any guard failure.
-export async function fetchLimited(url, { net: n = realNet, domains = null, kind = "article", timeoutMs = 10000, maxBytes = 1_000_000, retries = 1, sameHost = false } = {}) {
+// GET with hop-by-hop validation. kind: "article" | "feed". allow(url) -> bool is asked before every hop (robots.txt); sameHost refuses any redirect to another host. Returns {status, text, url}. Throws Rejected on any guard failure.
+export async function fetchLimited(url, { net: n = realNet, domains = null, kind = "article", timeoutMs = 10000, maxBytes = 1_000_000, retries = 1, sameHost = false, allow = null } = {}) {
   let last;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
@@ -109,6 +109,7 @@ export async function fetchLimited(url, { net: n = realNet, domains = null, kind
       for (let hop = 0; hop <= MAX_HOPS; hop++) {
         const u = checkUrl(cur, { domains });
         if (sameHost && key(u.hostname) !== first) throw new Rejected(`cross-host redirect to ${u.hostname}`);
+        if (allow && !(await allow(u.href))) throw new Rejected(`disallowed by robots.txt: ${u.href}`); // every hop, before anything is requested
         const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
         const ips = await n.resolve(host);
         if (!ips.length) throw new Rejected(`no address for ${host}`);
