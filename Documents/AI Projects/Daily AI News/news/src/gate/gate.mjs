@@ -11,7 +11,7 @@ import { authorize } from "./tg.mjs";
 import { loadDraft, initialStories, DraftChanged } from "./draft.mjs";
 import { cardA, evidenceB, keyboardB, cutMessage, keyboardC, droppedDigest, storyHash } from "./cards.mjs";
 import { handleCallback, handleText, newNonce, retryDeadline, retryDay, holdNotice, confirmNotPublished, reopen, MAX_RERENDERS, holdLeadMs } from "./handlers.mjs";
-import { AUTO_DELAYS_MIN, UNKNOWN_ALERT_EVERY_MS, windowEnd } from "./autoretry.mjs";
+import { AUTO_DELAYS_MIN, UNKNOWN_ALERT_EVERY_MS, windowEnd, cleanFailure } from "./autoretry.mjs";
 import { buildCut, writeCut, hashCutDir, sha256 } from "./subset.mjs";
 import { readNotes, stageInputs, editorDir } from "./editor.mjs";
 import { captionSha, toSec } from "./poster.mjs";
@@ -589,10 +589,10 @@ export function createGate(deps) {
       let prev;
       try { prev = await poster.getPost(prevId); } catch (e) { return unknown(`the earlier post ${prevId} could not be read (${redactErr(e.message)})`); }
       if (!prev) {
-        if (pub.deleted_post_id !== prevId && pub.undeleted_post_id !== prevId && !pub.confirmed_absent) return unknown(`the earlier post ${prevId} is no longer in the poster's list and nobody removed it on purpose: it may have been published`);
+        if (pub.deleted_post_id !== prevId && pub.undeleted_post_id !== prevId && pub.confirmed_absent_id !== prevId) return unknown(`the earlier post ${prevId} is no longer in the poster's list and nobody removed it on purpose: it may have been published`);
       } else {
         if (captionSha(prev.caption ?? "") !== cs) return human(`the earlier post ${prevId} carries another caption; the gate does not delete it`, prevId);
-        if (!(["failed", "missed"].includes(prev.status) && Object.values(prev.results ?? {}).every((r) => r?.ok === false))) return unknown(`the earlier post ${prevId} is ${prev.status} (not a clean failure): it may be live`);
+        if (!cleanFailure(prev)) return unknown(`the earlier post ${prevId} is ${prev.status} and its record does not prove that nothing went out: it may be live`);
         let err = null;
         try { await poster.deletePost(prevId); } catch (e) { if (!(e instanceof PosterError && e.status === 404)) err = e; }
         if (err) return human(`the earlier post ${prevId} could not be deleted (${redactErr(err.message)}); no second post is created`, prevId);
@@ -732,8 +732,8 @@ export function createGate(deps) {
       to(d, "PUBLISHED", { publish: { ...d.publish, result: post.results ?? null } });
       return true;
     }
-    if (post && ["failed", "missed"].includes(post.status) && !Object.values(post.results ?? {}).every((r) => r?.ok === false)) { // only an explicit ok:false on every platform proves nothing went out
-      const reason = `poster reports ${post.status} but its results show a success or a post id`;
+    if (post && ["failed", "missed"].includes(post.status) && !cleanFailure(post)) { // only a record that proves nothing went out is a failure
+      const reason = `poster reports ${post.status} but its record does not prove that nothing went out (results empty, partial, or holding an id)`;
       audit(day.date, { event: "publish_failed", reason: `unconfirmed: ${reason}`, cut_sha: day.cut.cut_sha }, true);
       to(d, "PUBLISH_UNKNOWN", { reason, publish: { ...d.publish, result: post.results ?? null } });
       return true;
@@ -1047,7 +1047,7 @@ export function createGate(deps) {
     for (const l of r.logs) audit(day.date, l);
     audit(day.date, { event: "state", reason: `${day.phase} -> ${r.day.phase}`, draft_episode_sha: day.draft?.episode_sha ?? null, cut_sha: day.cut?.cut_sha ?? null });
     save(r.day); notify(r.day, day.phase);
-    await quiet(() => say("Recorded: the post is NOT live (the poster lists none for this day). /retry posts it."), "confirm reply");
+    await quiet(() => say("The poster list shows nothing for this day, but it can lag. Check the Facebook Page and the poster dashboard before /retry."), "confirm reply");
     return r.day;
   }
 
