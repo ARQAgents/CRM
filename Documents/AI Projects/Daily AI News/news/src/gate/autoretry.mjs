@@ -24,7 +24,8 @@ export function autoRetryStep(day, now) {
 // PUBLISH_UNKNOWN: a post may exist. Never re-POSTed; the poster is asked (rate-limited) whether it went out, the founder is reminded hourly.
 export function unknownStep(day, now, cfg) {
   const base = day.publish?.when_ms;
-  if (!day.finalized || base == null || now >= base + AUTO_WINDOW_MS) return null;
+  if (!day.finalized || base == null) return null;
+  if (now >= base + AUTO_WINDOW_MS) return day.unknown?.final_at ? null : { do: "unknown_final" }; // one last "still unconfirmed" when the 6 h are over
   return now - (day.unknown?.polled_at ?? 0) >= cfg.poster.poll_sec * 1e3 ? { do: "poll_unknown" } : null;
 }
 

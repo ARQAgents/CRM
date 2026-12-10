@@ -22,7 +22,8 @@ export function createPoster({ baseUrl, fetchImpl = globalThis.fetch, timeoutMs 
     if (!res.ok) throw new PosterError(`poster ${method} ${path} -> ${res.status} ${redactErr(data?.error ?? text)}`, res.status);
     return data;
   }
-  const listPosts = async () => { const d = await req("/api/posts"); return Array.isArray(d) ? d : d?.posts ?? []; };
+  // An answer that is not a post list is an error: "no posts" is never inferred from a response we cannot read.
+  const listPosts = async () => { const d = await req("/api/posts"); if (Array.isArray(d)) return d; if (Array.isArray(d?.posts)) return d.posts; throw new PosterError("poster returned an unreadable post list"); };
   return {
     status: () => req("/api/status"),
     // GET /api/health/facebook (docs/poster-health.patch). A poster without it answers 404, which the preflight reads as "unknown", not as "broken".

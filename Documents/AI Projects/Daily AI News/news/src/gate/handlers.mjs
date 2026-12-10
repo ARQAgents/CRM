@@ -29,14 +29,14 @@ const none = (day, answer = "") => ({ day, answer, send: [], logs: [], effects: 
 export const retryDeadline = (day, cfg) => (day.auto_retry ? windowEnd(day.auto_retry) : (day.publish?.when_ms ?? day.phase_started_at ?? 0) + cfg.schedule.publish_grace_min * 60e3);
 // The ONE way a failed publish goes back to RENDERED for a new attempt: the founder's /retry and the gate's automatic retries both come through here.
 // -> {error} (the text to tell the founder) or {day} (reopened, post time 2 minutes from now; schedulePublish re-verifies and never posts blind).
-export function retryDay(day, now, cfg, extraPublish = {}) {
+export function retryDay(day, now, cfg, { lead = 120e3 } = {}) {
   if (day?.phase === "PUBLISH_UNKNOWN") return { error: "Not retrying: the outcome is unconfirmed and the post may be live. Check the Page, then /confirm-published or /confirm-not-published." };
   if (day?.phase !== "PUBLISH_FAILED") return { error: "No failed publish to retry." };
   if (!day.render?.mp4_sha) return { error: "No rendered video to publish." };
   const until = retryDeadline(day, cfg);
   if (now >= until) return { error: `Retry window (${day.auto_retry ? "6 h" : `${cfg.schedule.publish_grace_min} min`} after the scheduled time) is over: not auto-published. Post manually if you still want it.` };
-  if (now + 120e3 > until - 120e3) return { error: "Too close to the end of the retry window: a retry would be scheduled too late. Post manually if you still want it." };
-  return { day: transition({ ...day, ...reopen(day), publish: { ...day.publish, retry_when: now + 120e3, post_id: null, result: null, intent_at: null, ...extraPublish } }, "RENDERED", now) };
+  if (now + lead > until - 120e3) return { error: "Too close to the end of the retry window: a retry would be scheduled too late. Post manually if you still want it." };
+  return { day: transition({ ...day, ...reopen(day), publish: { ...day.publish, retry_when: now + lead, result: null, intent_at: null } }, "RENDERED", now) }; // post_id stays: schedulePublish deletes that post before it creates a replacement
 }
 // A day that already got its end-of-day summary and is reopened by the founder reports its final outcome as an UPDATE.
 export const reopen = (day) => ({ finalized: false, summary_sent: null, reopened: !!day.summary_sent || !!day.reopened });
@@ -169,7 +169,9 @@ function command(day, text, ctx) {
     case "/retry": {
       const r = retryDay(day, ctx.now, ctx.cfg);
       if (r.error) return say(r.error);
-      return say("Retrying: scheduling the post for 2 minutes from now.", { day: r.day, logs: [{ event: "retry", reason: "/retry" }] });
+      // the founder's retry gives the automation a fresh start (3 attempts), inside the same window
+      const ar = day.auto_retry ? { ...day.auto_retry, stopped: null, attempts: 0, next_at: null, handled_for: null, alert_at: null } : undefined;
+      return say("Retrying: scheduling the post for 2 minutes from now.", { day: ar ? { ...r.day, auto_retry: ar } : r.day, logs: [{ event: "retry", reason: "/retry" }] });
     }
     case "/confirm-published": case "/confirm-not-published": {
       if (day?.phase !== "PUBLISH_UNKNOWN") return say("Nothing is waiting for that confirmation.");
