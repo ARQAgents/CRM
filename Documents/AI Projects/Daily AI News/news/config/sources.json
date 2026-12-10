@@ -1,5 +1,5 @@
 {
-  "_note": "gate: none = feed is already on-topic; ai = title+summary must hit ai_terms; ph = Philippine anchor AND (ai_terms OR >=2 ph category hits). Probed live 2026-12-06. domains: the feed and every article link must stay on these registrable domains (redirects included); tz: zone assumed for feed dates that carry none. kind: page = listing page (url, link_pattern regex on path, max_items default 8), dates read from each article, undated dropped. role: lead = never a story or outlet; only its outbound links to enabled non-lead tier 1-2 sources become candidates, attributed to that source.",
+  "_note": "gate: none = feed is already on-topic; ai = title+summary must hit ai_terms; ph = Philippine anchor AND (ai_terms OR >=2 ph category hits). Probed live 2026-12-06. domains: the feed and every article link must stay on these registrable domains (redirects included); tz: zone assumed for feed dates that carry none. kind: page = listing page (url, link_pattern regex on path, max_items default 8), dates read from each article, undated dropped. role: lead = never a story or outlet; only its outbound links to enabled non-lead tier 1-2 sources become candidates, attributed to that source. lead_hosts: exact hosts a lead (or page) link must have to be credited to this source (default = the url's host and its www variant); registrable domains are never enough, UGC hosts (community./forum./help./answers./sites./support.) are always refused. allow_ld_body: true lets the article fetch fall back to the page's own JSON-LD articleBody when the visible page has no text (off everywhere).",
   "min_working_per_region": 3,
   "sources": [
     {
@@ -13,7 +13,11 @@
       "domains": [
         "openai.com"
       ],
-      "tz": "+00:00"
+      "tz": "+00:00",
+      "lead_hosts": [
+        "openai.com",
+        "www.openai.com"
+      ]
     },
     {
       "id": "deepmind",
@@ -27,7 +31,11 @@
         "deepmind.google",
         "google.com"
       ],
-      "tz": "+00:00"
+      "tz": "+00:00",
+      "lead_hosts": [
+        "deepmind.google",
+        "www.deepmind.google"
+      ]
     },
     {
       "id": "googleai",
@@ -41,7 +49,10 @@
         "blog.google",
         "google.com"
       ],
-      "tz": "+00:00"
+      "tz": "+00:00",
+      "lead_hosts": [
+        "blog.google"
+      ]
     },
     {
       "id": "nvidia",
@@ -54,7 +65,11 @@
       "domains": [
         "nvidia.com"
       ],
-      "tz": "+00:00"
+      "tz": "+00:00",
+      "lead_hosts": [
+        "blogs.nvidia.com",
+        "nvidianews.nvidia.com"
+      ]
     },
     {
       "id": "techcrunch",
@@ -67,7 +82,11 @@
       "domains": [
         "techcrunch.com"
       ],
-      "tz": "+00:00"
+      "tz": "+00:00",
+      "lead_hosts": [
+        "techcrunch.com",
+        "www.techcrunch.com"
+      ]
     },
     {
       "id": "verge",
@@ -80,7 +99,11 @@
       "domains": [
         "theverge.com"
       ],
-      "tz": "+00:00"
+      "tz": "+00:00",
+      "lead_hosts": [
+        "www.theverge.com",
+        "theverge.com"
+      ]
     },
     {
       "id": "ars",
@@ -93,7 +116,11 @@
       "domains": [
         "arstechnica.com"
       ],
-      "tz": "+00:00"
+      "tz": "+00:00",
+      "lead_hosts": [
+        "arstechnica.com",
+        "www.arstechnica.com"
+      ]
     },
     {
       "id": "mittr",
@@ -106,7 +133,11 @@
       "domains": [
         "technologyreview.com"
       ],
-      "tz": "+00:00"
+      "tz": "+00:00",
+      "lead_hosts": [
+        "www.technologyreview.com",
+        "technologyreview.com"
+      ]
     },
     {
       "id": "wired",
@@ -119,7 +150,11 @@
       "domains": [
         "wired.com"
       ],
-      "tz": "+00:00"
+      "tz": "+00:00",
+      "lead_hosts": [
+        "www.wired.com",
+        "wired.com"
+      ]
     },
     {
       "id": "hn",
@@ -334,7 +369,11 @@
       "domains": [
         "anthropic.com"
       ],
-      "tz": "+00:00"
+      "tz": "+00:00",
+      "lead_hosts": [
+        "www.anthropic.com",
+        "anthropic.com"
+      ]
     },
     {
       "id": "msai",
@@ -348,7 +387,10 @@
         "microsoft.com"
       ],
       "tz": "+00:00",
-      "note": "official blog; the old /ai/feed/ is 410 (2026-12-06). Probed 10 items 2026-12-10"
+      "note": "official blog; the old /ai/feed/ is 410 (2026-12-06). Probed 10 items 2026-12-10",
+      "lead_hosts": [
+        "blogs.microsoft.com"
+      ]
     },
     {
       "id": "msnews",
@@ -362,7 +404,10 @@
         "microsoft.com"
       ],
       "tz": "+00:00",
-      "note": "Microsoft Source newsroom. Probed 10 items 2026-12-10"
+      "note": "Microsoft Source newsroom. Probed 10 items 2026-12-10",
+      "lead_hosts": [
+        "news.microsoft.com"
+      ]
     },
     {
       "id": "venturebeat",
@@ -390,7 +435,11 @@
         "the-decoder.com"
       ],
       "tz": "+00:00",
-      "note": "AI-only outlet; full text extracts (2026-12-10)"
+      "note": "AI-only outlet; full text extracts (2026-12-10)",
+      "lead_hosts": [
+        "the-decoder.com",
+        "www.the-decoder.com"
+      ]
     },
     {
       "id": "cnbc_tech",
@@ -404,7 +453,11 @@
         "cnbc.com"
       ],
       "tz": "+00:00",
-      "note": "article text sits ~600 KB into the HTML (fixed by HTML_CAP 1 MB); schema.org JSON-LD has no articleBody on probed pages (2026-12-10)"
+      "note": "article text sits ~600 KB into the HTML (fixed by HTML_CAP 1 MB); schema.org JSON-LD has no articleBody on probed pages (2026-12-10)",
+      "lead_hosts": [
+        "www.cnbc.com",
+        "cnbc.com"
+      ]
     },
     {
       "id": "metaai",
@@ -419,7 +472,11 @@
         "meta.com"
       ],
       "tz": "+00:00",
-      "note": "Meta newsroom (Llama/Meta AI releases are announced here); ai.meta.com has no feed. Probed 10 items 2026-12-10"
+      "note": "Meta newsroom (Llama/Meta AI releases are announced here); ai.meta.com has no feed. Probed 10 items 2026-12-10",
+      "lead_hosts": [
+        "about.fb.com",
+        "ai.meta.com"
+      ]
     },
     {
       "id": "gnews_ph_dc",

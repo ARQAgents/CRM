@@ -99,13 +99,16 @@ function defaultTransport(url, { ip, timeoutMs, maxBytes }) {
 export const realNet = { resolve: defaultResolve, transport: defaultTransport };
 
 // GET with hop-by-hop validation. kind: "article" | "feed". Returns {status, text, url}. Throws Rejected on any guard failure.
-export async function fetchLimited(url, { net: n = realNet, domains = null, kind = "article", timeoutMs = 10000, maxBytes = 1_000_000, retries = 1 } = {}) {
+export async function fetchLimited(url, { net: n = realNet, domains = null, kind = "article", timeoutMs = 10000, maxBytes = 1_000_000, retries = 1, sameHost = false } = {}) {
   let last;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       let cur = url;
+      const key = (h) => h.replace(/^www\./, "").toLowerCase();
+      const first = sameHost ? key(new URL(url).hostname) : null;
       for (let hop = 0; hop <= MAX_HOPS; hop++) {
         const u = checkUrl(cur, { domains });
+        if (sameHost && key(u.hostname) !== first) throw new Rejected(`cross-host redirect to ${u.hostname}`);
         const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
         const ips = await n.resolve(host);
         if (!ips.length) throw new Rejected(`no address for ${host}`);
