@@ -208,7 +208,7 @@ export function outroScene({ id, dur }) {
     `    <div id="${id}-wrap" class="clip" data-start="0" data-duration="${f(dur)}" data-track-index="0">
       <div id="${id}-logo">${ROBOT(`${id}-eyes`)}</div>
       <div id="${id}-wm">ARQ<span>Agents</span></div>
-      <div id="${id}-line">Back tomorrow, 7:00 AM.</div>
+      <div id="${id}-line">New episode every day.</div>
       <div id="${id}-cta">Follow for daily AI news</div>
     </div>`,
     `      tl.fromTo("#${id}-logo", { opacity: 0, scale: 0.6 }, { opacity: 1, scale: 1, duration: 0.7, ease: "back.out(1.8)" }, 0.2);

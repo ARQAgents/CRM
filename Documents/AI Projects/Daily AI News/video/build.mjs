@@ -33,7 +33,11 @@ const ordered = [...global, ...ph];
 const blocks = [{ kind: "intro", text: ep.intro }];
 ordered.forEach((s, i) => {
   if (s.region === "ph" && i === global.length && ep.bridge) blocks.push({ kind: "bridge", text: `${ep.bridge} [pause 1.4]` }); // hold the section card
-  blocks.push({ kind: "story", story: s, index: i, text: s.script });
+  // a spoken cue + a longer beat between stories, so the listener hears where the next one starts (owner feedback 2026-12-09);
+  // not after the bridge, which is its own cue
+  const afterBridge = s.region === "ph" && i === global.length && ep.bridge;
+  const lead = i > 0 && !afterBridge ? `[pause 0.6] ${ep.lang === "taglish" ? "Next naman." : "Next story."} ` : "";
+  blocks.push({ kind: "story", story: s, index: i, text: `${lead}${s.script}` });
 });
 blocks.push({ kind: "outro", text: ep.outro });
 const script = blocks.map((b) => b.text.replace(/\s*\n+\s*/g, " ").trim()).join("\n\n");

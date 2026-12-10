@@ -205,11 +205,11 @@ export function figureFromQuote(quote) {
   const n = norm(quote);
   const num = parseNumbers(n).find((x) => !(Number.isInteger(x.value) && x.value >= 1990 && x.value <= 2100 && !x.scale && !x.cur && !x.unit));
   if (!num) return null;
-  const sym = { PHP: "₱", USD: "$", EUR: "€", GBP: "£" }[num.cur] ?? "";
+  const sym = { PHP: "Php ", USD: "$", EUR: "€", GBP: "£" }[num.cur] ?? "";
   const letter = num.scale ? { k: "K", thousand: "K", libo: "K", m: "M", mn: "M", million: "M", milyon: "M", b: "B", bn: "B", billion: "B", bilyon: "B", trillion: "T" }[num.scale] : "";
   const base = num.scale ? String(parseFloat(num.num)) : num.value.toLocaleString("en-US", { maximumFractionDigits: 3 });
   const value = `${sym}${base}${letter}${num.pct ? "%" : ""}`;
-  if (value.length > 8) return null;
+  if (value.replace(/^Php /, "").length > 8) return null; // pesos read "Php 1T": "₱1" over a "trillion ..." label read as two things
   const orig = new Map();
   for (const w of quote.match(/[\p{L}\p{N}]+/gu) ?? []) if (!orig.has(norm(w))) orig.set(norm(w), w);
   const words = (s) => (s.match(/[\p{L}\p{N}]+/gu) ?? []).map((w) => orig.get(w) ?? w);

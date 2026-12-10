@@ -321,3 +321,9 @@ test("write prompt defines every tag", () => {
   const m = writeMessages({ outlet: "O", region: "global", lang: "en", band: { lo: 1, hi: 2, target: 1 }, quotes: ["q"], tags: c.tags, tagInfo: c.tag_info });
   for (const t of c.tags) assert.match(m.user, new RegExp(`- ${t.replace("&", "\&")}: .+`));
 });
+
+test("figureFromQuote: P1-trillion keeps its scale and shows as Php 1T (2026-12-09)", async () => {
+  const { figureFromQuote } = await import("../src/verify.mjs");
+  assert.deepEqual(figureFromQuote("its P1-trillion approved investment commitments goal"), { value: "Php 1T", label: "approved investment commitments goal" });
+  assert.equal(figureFromQuote("P500 billion worth of approvals").value, "Php 500B");
+});
