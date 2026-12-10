@@ -38,7 +38,7 @@ export function pingsFor(day, { dryRun = false } = {}) {
       if (dryRun && String(day.reason).startsWith("dry-run")) return [{ name: "PUBLISH", ok: true, msg: `dry-run: nothing posted (${day.date})` }];
   }
   if (ON_PURPOSE[day.phase]) return rest().map((name) => ({ name, ok: true, msg: `skip:${ON_PURPOSE[day.phase]}` }));
-  // PUBLISH_FAILED: the gate pings PUBLISH /fail itself once no automatic retry is left (a retry may still post the day); the other checks are not affected.
-  if (BROKEN.includes(day.phase)) return rest().filter((name) => !(day.phase === "PUBLISH_FAILED" && name === "PUBLISH")).map((name) => ({ name, ok: false, msg: `${day.phase}: ${why}` }));
+  // PUBLISH_FAILED / PUBLISH_UNKNOWN: the gate pings PUBLISH /fail itself, exactly once per day, at the moment the day needs the founder (day.hc_fail_sent); the other checks are not affected.
+  if (BROKEN.includes(day.phase)) return rest().filter((name) => !(["PUBLISH_FAILED", "PUBLISH_UNKNOWN"].includes(day.phase) && name === "PUBLISH")).map((name) => ({ name, ok: false, msg: `${day.phase}: ${why}` }));
   return [];
 }

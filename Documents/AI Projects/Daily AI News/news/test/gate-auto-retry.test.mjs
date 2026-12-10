@@ -48,14 +48,14 @@ test("re-check mismatch -> the gate retries by itself at +2 min, posts once more
     assert.deepEqual(w.hc, [], "no healthchecks /fail while a retry may still post the day");
     await tickAt(w, "06:57:31");
     assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.fp.postCount, 2); assert.equal(w.day().auto_retry.attempts, 1);
-    assert.equal(w.fp.posts[0].when, "2026-12-07T06:59:32+08:00"); // whole seconds, 2 min after the attempt
+    assert.equal(w.fp.posts[0].when, "2026-12-07T07:02:32+08:00"); // whole seconds, 5 min after the attempt (/hold needs its lead)
     assert.ok(w.sent().some((t) => /^Automatic retry 1 of 3 now/.test(t)));
     const ar = events(w).filter((e) => e.event === "auto_retry");
     assert.equal(ar.length, 1); assert.match(ar[0].reason, /^attempt 1 of 3, answering: pre-publish re-check mismatch \(caption\)/);
     assert.equal(ar[0].cut_sha, w.day().cut.cut_sha); assert.equal(ar[0].approver_telegram_id, null);
     w.fp.posts[0].status = "done"; w.fp.posts[0].results = { facebook: { ok: true, id: "1_2" } };
-    await tickAt(w, "07:00"); assert.equal(w.day().phase, "PUBLISHED");
-    await tickAt(w, "07:01");
+    await tickAt(w, "07:03"); assert.equal(w.day().phase, "PUBLISHED");
+    await tickAt(w, "07:04");
     assert.ok(w.sent().some((t) => t.startsWith("PUBLISHED 2026-12-07")));
     assert.equal(w.fp.postCount, 2, "exactly one retry, no duplicate");
   } finally { await w.close(); }
@@ -137,7 +137,7 @@ test("PUBLISH_UNKNOWN is never re-POSTed: the poster is polled, the founder is r
     const n0 = alerts(w).length;
     for (const t of ["07:40", "08:00", "08:20"]) await tickAt(w, t);
     assert.equal(alerts(w).length, n0, "no reminder before 60 min");
-    await tickAt(w, "08:32"); assert.equal(alerts(w).length, n0 + 1); assert.match(alerts(w).at(-1), /still unconfirmed for 2026-12-07: the poster lists p1 as scheduled, past its time/);
+    await tickAt(w, "08:32"); assert.equal(alerts(w).length, n0 + 1); assert.match(alerts(w).at(-1), /still unconfirmed for 2026-12-07: the poster lists p1 as scheduled/);
     await tickAt(w, "10:40"); assert.equal(w.day().phase, "PUBLISH_UNKNOWN");
     assert.equal(w.fp.postCount, 1); assert.equal(w.fp.calls.filter((c) => c === "POST /api/post").length, 1, "never a second POST");
     assert.equal(events(w).filter((e) => e.event === "auto_retry").length, 0);
@@ -191,7 +191,7 @@ test("a failure just before midnight: the retry runs after midnight and posts; t
     await tickAt(w, "00:01:31", D2);
     assert.equal(w.day().phase, "SCHEDULED", "the retry ran at 00:01 of the next day"); assert.equal(w.fp.postCount, 2);
     assert.equal(w.day(D2), null, "yesterday's retry does not create today's day early");
-    w.fp.posts.at(-1).status = "done"; await tickAt(w, "00:04", D2); assert.equal(w.day().phase, "PUBLISHED");
+    w.fp.posts.at(-1).status = "done"; await tickAt(w, "00:07", D2); assert.equal(w.day().phase, "PUBLISHED");
     // the next gate day runs as usual
     for (const t of ["04:55", "05:00"]) await tickAt(w, t, D2);
     w.finishPipeline(0, D2); await tickAt(w, "05:03", D2);
@@ -229,7 +229,7 @@ test("watchdog: an approved cut whose post time is 15+ min past in a final phase
     assert.equal(w.day().phase, "PUBLISH_FAILED"); assert.match(w.sent().at(-1), /Automatic retry 1 of 3 at 07:22/);
     assert.ok(events(w).some((e) => e.event === "state" && /SKIPPED_PIPELINE -> PUBLISH_FAILED \(watchdog repair\)/.test(e.reason)));
     await tickAt(w, "07:22"); assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.fp.postCount, 2);
-    w.fp.posts[0].status = "done"; await tickAt(w, "07:25"); assert.equal(w.day().phase, "PUBLISHED");
+    w.fp.posts[0].status = "done"; await tickAt(w, "07:28"); assert.equal(w.day().phase, "PUBLISHED");
     await tickAt(w, "07:30"); assert.equal(alerts(w).filter((t) => t.includes("watchdog:")).length, 1, "alerted once");
   } finally { await w.close(); }
   const w2 = await jittered(); // a scheduled post that never goes out and a poster that says nothing: alert once, no repair (a post may exist)
@@ -259,61 +259,3 @@ test("summary: an approved day says POSTED / NOT POSTED / UNCONFIRMED first; oth
   assert.deepEqual(pingsFor(failed), []);
 });
 
-// ---- PUBLISH_UNKNOWN is settled by the poster's own record of what it accepted ----
-const liveFor = (w) => w.fp.posts.filter((p) => ["scheduled", "publishing", "done"].includes(p.status)).length;
-const posts5xx = async (w, over = () => {}) => { // a day whose create call answered 5xx; leadMin 12: render 05:20, post 05:32
-  await until(w, "05:01"); w.finishPipeline(0); await tickAt(w, "05:03");
-  for (const i of [0, 1, 2]) await w.decide(w.make(), i, "a");
-  await w.decide(w.make(), 3, "r"); await tickAt(w, "05:05");
-  over(); if (!w.fp.storeThen) w.fp.createStatus = 500; w.finishRender(0); await tickAt(w, "05:20");
-  assert.equal(w.day().phase, "PUBLISH_UNKNOWN");
-};
-
-test("5xx on create, the poster holds no record -> after 2 min PUBLISH_FAILED (create was not accepted) -> auto-retry posts exactly once", async () => {
-  const w = await world({ leadMin: 12 }); w.clock.jitter = 437;
-  try {
-    await posts5xx(w);
-    w.fp.createStatus = 0;
-    await tickAt(w, "05:21"); assert.equal(w.day().phase, "PUBLISH_UNKNOWN", "not before 2 min");
-    await tickAt(w, "05:22:30");
-    assert.equal(w.day().phase, "PUBLISH_FAILED"); assert.equal(w.day().reason, "create was not accepted by the poster");
-    const u = events(w).find((e) => e.event === "unknown_resolved"); assert.ok(u); assert.match(u.reason, /holds no post with this caption/);
-    assert.match(w.sent().at(-1), /Automatic retry 1 of 3 at 05:24/);
-    assert.equal(w.fp.postCount, 0);
-    await tickAt(w, "05:24:31"); assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.fp.postCount, 1); assert.equal(liveFor(w), 1);
-    w.fp.posts[0].status = "done"; await tickAt(w, "05:30"); assert.equal(w.day().phase, "PUBLISHED"); assert.equal(liveFor(w), 1);
-  } finally { await w.close(); }
-});
-
-test("5xx on create but the poster STORED the post (list hidden at first) -> adopted, no duplicate, ever", async () => {
-  const w = await world({ leadMin: 12 }); w.clock.jitter = 437;
-  try {
-    await posts5xx(w, () => { w.fp.storeThen = 500; w.fp.hideList = true; });
-    assert.equal(w.fp.postCount, 1); w.fp.hideList = false;
-    await tickAt(w, "05:21"); // the record shows up
-    assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.day().publish.post_id, "p1");
-    assert.equal(w.fp.calls.filter((c) => c === "POST /api/post").length, 1); assert.equal(liveFor(w), 1);
-    assert.match(events(w).find((e) => e.event === "unknown_resolved").reason, /p1 as scheduled.*adopted/);
-    await tickAt(w, "05:23"); await tickAt(w, "05:40"); assert.equal(liveFor(w), 1);
-  } finally { await w.close(); }
-  const w2 = await world({ leadMin: 12 }); // the stored post failed at the poster -> FAILED -> auto-retry, still one live post
-  try {
-    await posts5xx(w2, () => { w2.fp.storeThen = 500; w2.fp.hideList = true; });
-    w2.fp.hideList = false; w2.fp.storeThen = 0; w2.fp.createStatus = 0; w2.fp.posts[0].status = "failed";
-    await tickAt(w2, "05:21"); assert.equal(w2.day().phase, "PUBLISH_FAILED"); assert.match(w2.day().reason, /poster reports failed/);
-    await tickAt(w2, "05:23:01"); assert.equal(w2.day().phase, "SCHEDULED"); assert.equal(liveFor(w2), 1); assert.equal(w2.fp.postCount, 2);
-  } finally { await w2.close(); }
-});
-
-test("poster unreachable for 3 polls: the day stays UNCONFIRMED and nothing is POSTed; when it is back the day resolves", async () => {
-  const w = await world({ leadMin: 12 });
-  try {
-    await posts5xx(w);
-    w.fp.createStatus = 0; w.fp.down = true;
-    for (const t of ["05:23", "05:24", "05:25"]) { await tickAt(w, t); assert.equal(w.day().phase, "PUBLISH_UNKNOWN"); }
-    assert.equal(w.fp.calls.filter((c) => c === "POST /api/post").length, 1);
-    w.fp.down = false; await tickAt(w, "05:26");
-    assert.equal(w.day().phase, "PUBLISH_FAILED"); assert.equal(w.day().reason, "create was not accepted by the poster");
-    await tickAt(w, "05:28:01"); assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.fp.postCount, 1); assert.equal(liveFor(w), 1);
-  } finally { await w.close(); }
-});

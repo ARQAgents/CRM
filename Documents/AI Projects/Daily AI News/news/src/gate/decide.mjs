@@ -23,8 +23,9 @@ export function decide(day, now, cfg, facts = {}) {
   }
   if (day.corrupt) return NOOP;
   // A failed publish is not the end of the day while automatic retries (or their escalation) are running: no finalize, no summary until they are done.
-  if (day.phase === "PUBLISH_FAILED" && !day.finalized) { const a = autoRetryStep(day, now); if (a) return a; }
-  if (day.phase === "PUBLISH_UNKNOWN") { const a = unknownStep(day, now, cfg); if (a) return a; }
+  if (day.phase === "PUBLISH_FAILED") { const a = autoRetryStep(day, now); if (a) return a; }
+  // PUBLISH_UNKNOWN is announced (finalized) once; after that the day is never "done" for the gate: it polls when due and is otherwise left alone, whatever poll_sec is.
+  if (day.phase === "PUBLISH_UNKNOWN") return !day.finalized ? { do: "finalize" } : unknownStep(day, now, cfg) ?? NOOP;
   const stuck = watchdog(day, now);
   if (stuck) return stuck;
   if (isTerminal(day)) return day.finalized ? NOOP : { do: "finalize" };
