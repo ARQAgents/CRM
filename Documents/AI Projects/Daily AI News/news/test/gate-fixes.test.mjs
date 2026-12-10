@@ -35,6 +35,7 @@ test("QA-4: an unconfirmed outcome after the grace period is PUBLISH_UNKNOWN; /r
       await w.text(w.make(), "/retry"); assert.equal(w.day().phase, "PUBLISH_UNKNOWN"); assert.match(w.sent().at(-1), /unconfirmed/);
       assert.equal(states(w)[w.draft.ids[0]], "drafted"); // not freed while unknown
       w.fp.down = false;
+      if (!live) { await w.text(w.make(), "/confirm-not-published"); assert.match(w.sent().at(-1), /still lists a post for this day .status scheduled./); assert.equal(w.day().phase, "PUBLISH_UNKNOWN"); w.fp.posts.splice(0); } // it is only believed once the poster lists none
       await w.text(w.make(), live ? "/confirm-published" : "/confirm-not-published");
       assert.equal(w.day().phase, live ? "PUBLISHED" : "PUBLISH_FAILED");
       await tickAt(w, "07:33");

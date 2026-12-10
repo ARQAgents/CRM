@@ -10,7 +10,7 @@ import { appendApproval, approvalsPath, verifyLog, readApprovals } from "./appro
 import { authorize } from "./tg.mjs";
 import { loadDraft, initialStories, DraftChanged } from "./draft.mjs";
 import { cardA, evidenceB, keyboardB, cutMessage, keyboardC, droppedDigest, storyHash } from "./cards.mjs";
-import { handleCallback, handleText, newNonce, retryDeadline, retryDay, reopen, MAX_RERENDERS, holdLeadMs } from "./handlers.mjs";
+import { handleCallback, handleText, newNonce, retryDeadline, retryDay, holdNotice, confirmNotPublished, reopen, MAX_RERENDERS, holdLeadMs } from "./handlers.mjs";
 import { AUTO_DELAYS_MIN, UNKNOWN_ALERT_EVERY_MS, windowEnd } from "./autoretry.mjs";
 import { buildCut, writeCut, hashCutDir, sha256 } from "./subset.mjs";
 import { readNotes, stageInputs, editorDir } from "./editor.mjs";
@@ -556,20 +556,46 @@ export function createGate(deps) {
     const v = verifyCut(day);
     if (v.bad) return refuse(v.bad.reason, v.bad.event);
     const { caption, cs } = v;
-    // A retry replaces an earlier post: that post must be gone (deleted, or already absent: 404) before a new one is created. Anything else: a person decides.
+    const human = async (reason, id) => { // a post of this cut that nobody may adopt or delete by machine
+      audit(date, { event: "publish_failed", reason, cut_sha: day.cut.cut_sha }, true);
+      to(day, "PUBLISH_FAILED", { reason, publish: { ...day.publish, undeleted_post_id: id } });
+      await alert(`${reason}. Check it in the poster dashboard, then send /retry.`);
+      return true;
+    };
+    const unknown = async (reason) => { // the earlier post may be live: nothing is created
+      audit(date, { event: "publish_failed", reason: `unconfirmed: ${reason}`, cut_sha: day.cut.cut_sha }, true);
+      to(day, "PUBLISH_UNKNOWN", { reason });
+      await alert(`${reason}. Nothing was posted again. Check the Facebook Page and the poster, then /confirm-published, or /confirm-not-published and then /retry.`);
+      return true;
+    };
+    // 1. Nothing may be live. A post of this cut at ANY time is adopted (media-checked) or refused, never created alongside. An unreadable list throws: we never create blind.
+    // (A first scheduling with the poster down just goes on: the upload below fails and is retried, and nothing is created without a successful look.)
+    let any = null;
+    try { any = await poster.findLive({ captionSha: cs }); } catch (e) { if (day.publish?.retry_when != null) throw e; }
+    if (any) {
+      const bad = mediaBad(day, any);
+      if (bad) return human(`post ${any.id} for this cut is on the poster but ${bad}; not adopted, no second post is created`, any.id);
+      audit(date, { event: "state", reason: `post ${any.id} (${any.status}) of this cut is already on the poster; adopted instead of creating one`, cut_sha: day.cut.cut_sha }, true);
+      to(day, "SCHEDULED", { publish: adoptedPublish(day, any) });
+      await quiet(() => say(`The post for ${date} is already on the poster (${any.id}, ${any.status}). Adopted it; nothing was posted again.`), "adopt notice");
+      return true;
+    }
+    // 2. A retry replaces an earlier post. The poster's DELETE removes the record whatever its status and never touches Facebook, so a delete says nothing about
+    // what is live: the old record must be READ first. Replaceable = a failed/missed post of this day whose every result is an explicit ok:false. A record that is
+    // absent is fine only when the gate deleted it itself while it was still scheduled, or a person confirmed it is gone; anything else may have been published.
     const prevId = day.publish?.retry_when != null ? day.publish.post_id : null;
     if (prevId) {
-      const prev = await poster.getPost(prevId); // an unreadable list throws: nothing is decided blind
-      if (prev?.status === "done") { audit(date, { event: "published", cut_sha: day.cut.cut_sha, reason: `post ${prev.id} (found on the poster)` }, true); to(day, "PUBLISHED", { publish: { ...day.publish, result: prev.results ?? null } }); return true; }
-      if (prev && ["publishing", "partial"].includes(prev.status)) { const reason = `the earlier post ${prevId} is ${prev.status} on the poster: it may be live`; audit(date, { event: "publish_failed", reason: `unconfirmed: ${reason}`, cut_sha: day.cut.cut_sha }, true); to(day, "PUBLISH_UNKNOWN", { reason }); await alert(reason + ". Nothing was posted again. Check the Facebook Page."); return true; }
-      let err = null;
-      try { await poster.deletePost(prevId); } catch (e) { if (!(e instanceof PosterError && e.status === 404)) err = e; }
-      if (err) {
-        const reason = `the earlier post ${prevId} could not be deleted (${redactErr(err.message)}); no second post is created`;
-        audit(date, { event: "publish_failed", reason, cut_sha: day.cut.cut_sha }, true);
-        to(day, "PUBLISH_FAILED", { reason, publish: { ...day.publish, undeleted_post_id: prevId } });
-        await alert(`${reason}. Delete it in the poster dashboard, then send /retry.`);
-        return true;
+      const pub = day.publish;
+      let prev;
+      try { prev = await poster.getPost(prevId); } catch (e) { return unknown(`the earlier post ${prevId} could not be read (${redactErr(e.message)})`); }
+      if (!prev) {
+        if (pub.deleted_post_id !== prevId && pub.undeleted_post_id !== prevId && !pub.confirmed_absent) return unknown(`the earlier post ${prevId} is no longer in the poster's list and nobody removed it on purpose: it may have been published`);
+      } else {
+        if (captionSha(prev.caption ?? "") !== cs) return human(`the earlier post ${prevId} carries another caption; the gate does not delete it`, prevId);
+        if (!(["failed", "missed"].includes(prev.status) && Object.values(prev.results ?? {}).every((r) => r?.ok === false))) return unknown(`the earlier post ${prevId} is ${prev.status} (not a clean failure): it may be live`);
+        let err = null;
+        try { await poster.deletePost(prevId); } catch (e) { if (!(e instanceof PosterError && e.status === 404)) err = e; }
+        if (err) return human(`the earlier post ${prevId} could not be deleted (${redactErr(err.message)}); no second post is created`, prevId);
       }
     }
     // The post time is set AFTER the upload: upload done + publish.lead_min (>= 10), so /hold always has the lead however slow the upload was.
@@ -656,20 +682,28 @@ export function createGate(deps) {
     let post;
     try { post = await poster.getPost(day.publish.post_id); } catch (e) { log({ evt: "recheck_unreachable", msg: redactErr(e.message) }); return false; }
     const pub = day.publish;
-    if (!post) {
-      audit(day.date, { event: "publish_failed", reason: "pre-publish re-check: the scheduled post is gone", cut_sha: day.cut.cut_sha }, true);
-      to(day, "PUBLISH_FAILED", { reason: "pre-publish re-check: the scheduled post is gone" });
-      await alert("pre-publish re-check: the scheduled post is gone from the poster. Nothing will be posted unless you /retry.");
+    if (!post) { // absence from a list proves nothing (it may have been published, or the list lags): the founder looks
+      const reason = "pre-publish re-check: the scheduled post is not in the poster's list; it may have been removed or published";
+      audit(day.date, { event: "publish_failed", reason: `unconfirmed: ${reason}`, cut_sha: day.cut.cut_sha }, true);
+      to(day, "PUBLISH_UNKNOWN", { reason });
+      await alert(`${reason}. Nothing was posted again. Check the Facebook Page and the poster, then /confirm-published, or /confirm-not-published and then /retry.`);
       return true;
     }
     const mismatch = [];
     if (post.caption != null && captionSha(post.caption) !== pub.caption_sha) mismatch.push("caption");
     if (post.media?.file != null && post.media.file !== pub.upload_file) mismatch.push("media");
     if (post.when != null && toSec(Date.parse(post.when)) !== toSec(pub.when_ms)) mismatch.push("time");
+    if (mismatch.length && !(post.status === "scheduled" && Date.parse(post.when) > clock() + 60e3)) { // DELETE never touches Facebook: only a scheduled post that is clearly not about to go out is removed
+      const reason = `pre-publish re-check: ${mismatch.join(", ")} differs from the approved post, and the post is ${post.status}${post.status === "scheduled" ? " and due within a minute" : ""}: not deleted, it may be live`;
+      audit(day.date, { event: "publish_failed", reason: `unconfirmed: ${reason}`, cut_sha: day.cut.cut_sha }, true);
+      to(day, "PUBLISH_UNKNOWN", { reason });
+      await alert(`${reason}. Check the Facebook Page NOW.`);
+      return true;
+    }
     if (mismatch.length) {
       const r = await cancelPost(day);
       audit(day.date, { event: "publish_failed", reason: `pre-publish re-check: ${mismatch.join(", ")} differs from the approved post`, cut_sha: day.cut.cut_sha }, true);
-      to(day, "PUBLISH_FAILED", { reason: `pre-publish re-check mismatch (${mismatch.join(", ")}): post ${r.state === "gone" ? "deleted" : "NOT deleted"}`, ...(r.state === "gone" ? {} : { publish: { ...pub, undeleted_post_id: pub.post_id } }) });
+      to(day, "PUBLISH_FAILED", { reason: `pre-publish re-check mismatch (${mismatch.join(", ")}): post ${r.state === "gone" ? "deleted" : "NOT deleted"}`, publish: { ...pub, ...(r.state === "gone" ? { deleted_post_id: pub.post_id } : { undeleted_post_id: pub.post_id }) } });
       await alert(r.state === "gone" ? `pre-publish re-check: ${mismatch.join(", ")} of the scheduled post differs from the approved one. The post was deleted.` : `pre-publish re-check: ${mismatch.join(", ")} of the scheduled post differs from the approved one and it could NOT be deleted. Delete it in the poster dashboard NOW.`);
       return true;
     }
@@ -781,15 +815,13 @@ export function createGate(deps) {
       if (bad) { save({ ...day, publish: { ...day.publish, undeleted_post_id: live.id } }); return stopNeedsHuman({ ...day, publish: { ...day.publish, undeleted_post_id: live.id } }, ar, `post ${live.id} of this cut exists but ${bad}`); }
       return adoptLive(day, live, n);
     }
-    const lead = holdLeadMs(day) + 180e3; // /hold works until holdLead before the post: the founder gets 3 minutes to use it
-    const r = retryDay(day, now, cfg, { lead });
+    const r = retryDay(day, now, cfg); // posts holdLead + 3 min ahead: /hold works for 3 minutes after the attempt
     if (r.error) return stopAutoRetry(day, ar, r.error);
     audit(day.date, { event: "auto_retry", reason: oneLine(`attempt ${n} of ${AUTO_N}, answering: ${ar.last_reason}`, 300), cut_sha: day.cut.cut_sha, mp4_sha256: day.render.mp4_sha }, true);
     const next = save({ ...r.day, auto_retry: { ...ar, attempts: n, next_at: null } });
     notify(next, day.phase);
     audit(day.date, { event: "state", reason: `PUBLISH_FAILED -> RENDERED: automatic retry ${n} of ${AUTO_N}`, draft_episode_sha: day.draft?.episode_sha ?? null, cut_sha: day.cut.cut_sha }, true);
-    const at1 = toSec(next.publish.retry_when);
-    await quiet(() => say(`Automatic retry ${n} of ${AUTO_N} now (answering: ${ar.last_reason}). Posting at ${clockText(at1)} — send /hold before ${clockText(at1 - holdLeadMs(day))} to stop it.`), "auto-retry notice");
+    await quiet(() => say(`Automatic retry ${n} of ${AUTO_N} now (answering: ${ar.last_reason}). ${holdNotice(day, next.publish.retry_when)}`), "auto-retry notice");
     return true;
   }
   // A live post for this cut is already on the poster (the create call whose answer was lost, a post the re-check wrongly gave up on): adopt it, never post a second one.
@@ -892,7 +924,7 @@ export function createGate(deps) {
     const why = day.reason ? ` (${redactErr(day.reason, 300)})` : "";
     const invalid = day.phase === "EXPIRED" && String(day.reason).startsWith("draft invalid");
     const msg = {
-      PUBLISHED: `PUBLISHED ${day.date}. Post ${day.publish?.post_id}${day.publish?.result ? ` ${redactErr(JSON.stringify(day.publish.result), 300)}` : ""}`,
+      PUBLISHED: `PUBLISHED ${day.date}.${day.publish?.post_id ? ` Post ${day.publish.post_id}` : ""}${day.publish?.result ? ` ${redactErr(JSON.stringify(day.publish.result), 300)}` : ""}`,
       EXPIRED: invalid ? `No publish today${why}. Nothing was posted.` : `No publish today (timeout)${why}. Nothing was posted.`, SKIPPED_BY_FOUNDER: String(day.reason).startsWith("only ") ? `Today is skipped: ${day.reason}. Nothing was posted.` : "Today is skipped. Nothing was posted.",
       SKIPPED_PREFLIGHT: `No publish today: ${day.reason}`, SKIPPED_PIPELINE: `No publish today: pipeline ${day.reason ?? "failed"}`, SKIPPED_MISSED_START: `No publish today: gate did not start by ${cfg.schedule.start_not_after} (${day.reason}).`,
       RENDER_FAILED: `No publish today: render failed${why}.${String(day.reason).startsWith("render ") ? rerenderHint(day) : ""}`, PUBLISH_FAILED: day.auto_retry?.stopped ? `NOT POSTED ${day.date}${why}. Automatic retry stopped: ${day.auto_retry.stopped}.${clock() + 240e3 < retryDeadline(day, cfg) ? ` /retry still posts it (until ${clockText(retryDeadline(day, cfg))}).` : " Post it by hand if you still want it."}` : `PUBLISH FAILED${why}. /retry works for ${cfg.schedule.publish_grace_min} min after the scheduled time.`, HELD: dryRun && String(day.reason).startsWith("dry-run") ? `DRY RUN COMPLETE for ${day.date}. Everything ran, nothing was posted, the approved stories are free again.` : "Held. The scheduled post was cancelled.", TAKEN_DOWN: "Day marked TAKEN_DOWN.",
@@ -998,8 +1030,25 @@ export function createGate(deps) {
       case "unwind_cut": return unwindCut(day);
       case "rerender": return rerender(day);
       case "takedown": await takedown(e.date, e.reason); return day;
+      case "confirm_not_published": return confirmNotLive(day);
     }
     return day;
+  }
+
+  // "/confirm-not-published" is believed only when the poster's list is readable and holds no post of this day.
+  async function confirmNotLive(day) {
+    if (day.phase !== "PUBLISH_UNKNOWN") return day;
+    let list;
+    try { list = await poster.listPosts(); } catch (e) { await quiet(() => say("The poster's post list cannot be read right now, so nothing was recorded. Try again in a moment."), "confirm reply"); return day; }
+    const cs = day.publish?.caption_sha ?? day.cut?.caption_sha;
+    const m = list.find((p) => captionSha(p.caption ?? "") === cs);
+    if (m) { await quiet(() => say(`The poster still lists a post for this day (status ${m.status}) — check it first.`), "confirm reply"); return day; }
+    const r = confirmNotPublished(day, clock());
+    for (const l of r.logs) audit(day.date, l);
+    audit(day.date, { event: "state", reason: `${day.phase} -> ${r.day.phase}`, draft_episode_sha: day.draft?.episode_sha ?? null, cut_sha: day.cut?.cut_sha ?? null });
+    save(r.day); notify(r.day, day.phase);
+    await quiet(() => say("Recorded: the post is NOT live (the poster lists none for this day). /retry posts it."), "confirm reply");
+    return r.day;
   }
 
   async function resendPending(day) {
