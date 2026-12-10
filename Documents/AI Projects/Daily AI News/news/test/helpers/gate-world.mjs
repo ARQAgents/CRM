@@ -23,7 +23,7 @@ export async function world({ specs = SPECS4, start = "04:50", cfgOver = {}, dat
   mkdirSync(dataDir, { recursive: true });
   const base = loadGateCfg();
   const cfg = { ...base, ...(leadMin ? { publish: { ...base.publish, lead_min: leadMin } } : {}), ...cfgOver };
-  const clock = { now: at(start, date), set(hhmm, d = date) { this.now = at(hhmm, d); } };
+  const clock = { now: at(start, date), set(hhmm, d = date) { this.now = at(hhmm, d) + (this.jitter ?? 0); } /* jitter: ms past the second, as a real clock (2026-12-10) */ };
   const fk = await fakeTelegram({ now: () => clock.now });
   const fp = await fakePoster({ now: () => clock.now });
   const jobs = new Map(); let nextPid = 100;
