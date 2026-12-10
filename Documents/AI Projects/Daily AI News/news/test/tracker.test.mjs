@@ -32,7 +32,7 @@ test("tracker: Facebook link from the publish result; a manual post (data/manual
   const st = [{ id: "a", sid6: "aaaaaa", status: "APPROVED" }];
   writeFileSync(join(root, "gate", "arq-en", "2026-12-08.json"), JSON.stringify({ date: "2026-12-08", phase: "RENDER_FAILED", cut: { approved_ids: ["a"] }, stories: st }));
   writeFileSync(join(root, "gate", "arq-en", "2026-12-10.json"), JSON.stringify({ date: "2026-12-10", phase: "PUBLISHED", cut: { approved_ids: ["a"] }, publish: { post_id: "p", result: { facebook: { ok: true, id: "222" } } }, stories: st }));
-  writeFileSync(join(root, "data", "manual-posts.json"), JSON.stringify({ "2026-12-08": { facebook_id: "111" } }));
+  writeFileSync(join(root, "data", "manual-posts.json"), "﻿" + JSON.stringify({ "2026-12-08": { facebook_id: "111" } })); // with a BOM, as PowerShell writes it
   const { stories, days } = collect(root);
   assert.deepEqual(days.map((d) => [d.date, d.posted, d.facebook_url]), [["2026-12-08", "yes (manual)", "https://www.facebook.com/watch/?v=111"], ["2026-12-10", "yes", "https://www.facebook.com/watch/?v=222"]]);
   assert.deepEqual(stories.map((s) => s.posted), ["yes", "yes"]);
