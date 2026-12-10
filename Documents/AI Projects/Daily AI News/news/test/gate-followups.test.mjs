@@ -39,7 +39,7 @@ test("1. /confirm-published and /retry reach yesterday after midnight and after 
   try { // /retry at 00:05 D+1, inside the retry window of a 23:50 post time
     plant(w, D, "PUBLISH_FAILED", { publish: { when_ms: Date.parse(`${D}T23:50:00+08:00`), post_id: null }, render: { mp4_sha: "x" } });
     w.clock.set("00:05", D2); await w.text(w.make(), "/retry");
-    assert.equal(w.day(D).phase, "RENDERED"); assert.equal(w.day(D).publish.retry_when, at("00:07", D2));
+    assert.equal(w.day(D).phase, "RENDERED"); assert.equal(w.day(D).publish.retry_when, at("00:10", D2));
   } finally { await w.close(); }
   w = await world();
   try { // outside the retry window it is not routed to yesterday (and says so)
@@ -183,7 +183,7 @@ test("6. a reopened day reports its final outcome as an UPDATE after the one SUM
     await w.text(w.make(), "/retry"); assert.equal(w.day().phase, "RENDERED");
     await tickAt(w, "05:53:30"); assert.equal(w.day().phase, "SCHEDULED");
     w.fp.posts.at(-1).status = "done"; w.fp.posts.at(-1).results = { facebook: { id: "1_2" } };
-    await tickAt(w, "05:58"); assert.equal(w.day().phase, "PUBLISHED");
+    await tickAt(w, "05:59"); assert.equal(w.day().phase, "PUBLISHED");
     await tickAt(w, "06:00");
     assert.deepEqual(w.sent().filter((t) => t.startsWith("SUMMARY") || t.startsWith("UPDATE")).map((t) => t.split(" Approver log:")[0]), [`SUMMARY ${D}: PUBLISH_FAILED`, `UPDATE ${D}: PUBLISHED`]);
   } finally { await w.close(); }

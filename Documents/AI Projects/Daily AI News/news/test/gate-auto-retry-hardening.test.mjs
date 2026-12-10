@@ -45,19 +45,26 @@ test("PoC A: a list that comes back empty or garbled at the re-check never produ
     assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.day().publish.recheck_at, null);
     w.fp.badList = false; await tickAt(w, "06:56"); assert.ok(w.day().publish.recheck_at); assert.equal(posts(w), 1);
   } finally { await w.close(); }
-  const w2 = await jittered(); // an empty (valid) list: "gone" is claimed, the retry must still delete the old post before it creates a new one
+  const w2 = await jittered(); // R1: an empty (valid) list claims the post is gone while it was in fact published: DELETE would say 200, so nothing is deleted or created
   try {
     await toScheduled(w2);
-    w2.fp.hideList = true; await tickAt(w2, "06:55:30"); assert.equal(w2.day().phase, "PUBLISH_FAILED");
-    assert.equal(w2.day().publish.post_id, "p1", "the old post id is kept");
-    await tickAt(w2, "06:57:31");
-    assert.ok(w2.fp.calls.includes("DELETE /api/posts/p1"), "the earlier post is deleted first");
-    assert.equal(w2.day().phase, "SCHEDULED"); assert.equal(posts(w2), 2); assert.equal(live(w2), 1, "never two live posts");
-    assert.equal(w2.fp.posts.map((p) => p.id).join(), "p2");
+    w2.fp.hideList = true; await tickAt(w2, "06:55:30"); assert.equal(w2.day().phase, "PUBLISH_UNKNOWN", "absence is not evidence");
+    w2.fp.posts[0].status = "done"; // it went out on Facebook while the list lagged
+    for (const t of ["06:57:31", "07:03", "07:30", "09:00"]) { await tickAt(w2, t); assert.equal(posts(w2), 1); assert.ok(live(w2) <= 1); }
+    assert.ok(!w2.fp.calls.some((c) => c.startsWith("DELETE")), "the poster's DELETE would have removed the record of a live post");
+    assert.equal(events(w2).filter((e) => e.event === "auto_retry").length, 0);
+    w2.fp.hideList = false; await tickAt(w2, "09:01"); assert.equal(w2.day().phase, "PUBLISHED"); assert.equal(posts(w2), 1);
   } finally { await w2.close(); }
+  const w3 = await jittered(); // the same lag, but the retry is already running when the post turns out to be done: adopted, not replaced
+  try {
+    await toScheduled(w3);
+    w3.fp.posts[0].status = "failed"; await tickAt(w3, "07:00:30");
+    Object.assign(w3.fp.posts[0], { status: "done", results: { facebook: { ok: true, id: "1_2" } } });
+    await tickAt(w3, "07:02:31"); assert.equal(w3.day().phase, "PUBLISHED"); assert.equal(posts(w3), 1); assert.ok(!w3.fp.calls.some((c) => c.startsWith("DELETE")));
+  } finally { await w3.close(); }
 });
 
-test("PoC B / item 2: a post that could not be deleted stops the automation; the founder removes it and /retry replaces it, one live post throughout", async () => {
+test("PoC B / item 2: a post that could not be deleted stops the automation; the founder removes it by hand and /retry replaces it, one live post throughout", async () => {
   const w = await jittered(); w.withSummary = true;
   try {
     await toScheduled(w);
@@ -69,9 +76,9 @@ test("PoC B / item 2: a post that could not be deleted stops the automation; the
     for (const t of ["06:57:31", "07:10", "08:00"]) { await tickAt(w, t); assert.equal(posts(w), 1); assert.equal(live(w), 1); }
     assert.equal(w.hc.length, 1);
     assert.equal(w.sent().filter((t) => t.startsWith("SUMMARY")).length, 1);
-    w.fp.deleteFails = false; await w.text(w.make(), "/retry"); await tickAt(w, "08:00:30");
+    w.fp.posts.splice(0); // the founder removes it by hand in the poster dashboard, then retries
+    await w.text(w.make(), "/retry"); await tickAt(w, "08:00:30");
     assert.equal(w.day().phase, "SCHEDULED"); assert.equal(live(w), 1); assert.equal(posts(w), 2); assert.equal(w.day().publish.undeleted_post_id, null);
-    assert.ok(w.fp.posts.every((p) => p.caption !== "EDITED in the dashboard"));
   } finally { await w.close(); }
   const w2 = await jittered(); // a retry whose earlier post cannot be deleted never creates another one
   try {
@@ -231,5 +238,68 @@ test("Q1: an attempt that cannot ask the poster still counts, and the Telegram l
     w.fp.down = true; await tickAt(w, "07:02:31");
     assert.equal(w.day().auto_retry.attempts, 1); assert.equal(posts(w), 1);
     assert.match(w.sent().at(-1), /poster unreachable — not posted.*Automatic retry 2 of 3 at 07:12/);
+  } finally { await w.close(); }
+});
+
+test("F1: the founder's /retry posts holdLead + 3 min ahead with the same /hold notice, and /hold 2 min later cancels it", async () => {
+  const w = await jittered();
+  try {
+    await toScheduled(w);
+    w.fp.posts[0].status = "failed"; await tickAt(w, "07:00:30"); await w.text(w.make(), "/hold");
+    await w.text(w.make(), "/retry");
+    assert.match(w.sent().at(-1), /^Retrying\. Posting at 07:05 — send \/hold before 07:03 to stop it\.$/);
+    await tickAt(w, "07:00:45"); assert.equal(w.day().phase, "SCHEDULED");
+    w.clock.now += 100e3; await w.text(w.make(), "/hold"); assert.equal(w.day().phase, "HELD"); assert.equal(live(w), 0);
+  } finally { await w.close(); }
+});
+
+test("F: the founder's /retry never creates a post next to one that is live; /confirm-not-published needs a readable list with no post of the day", async () => {
+  const w = await jittered({ leadMin: 12 });
+  try {
+    await create5xx(w, () => { w.fp.storeThen = 500; w.fp.hideList = true; }); // stored, but the list lags
+    w.fp.storeThen = 0;
+    w.fp.badList = true; await w.text(w.make(), "/confirm-not-published");
+    assert.match(w.sent().at(-1), /list cannot be read/); assert.equal(w.day().phase, "PUBLISH_UNKNOWN");
+    w.fp.badList = false; w.fp.hideList = false; await w.text(w.make(), "/confirm-not-published");
+    assert.match(w.sent().at(-1), /The poster still lists a post for this day \(status scheduled\) — check it first\./); assert.equal(w.day().phase, "PUBLISH_UNKNOWN");
+    await w.text(w.make(), "/retry"); assert.match(w.sent().at(-1), /Not retrying/);
+    assert.equal(posts(w), 1); assert.equal(live(w), 1);
+  } finally { await w.close(); }
+  const w2 = await jittered(); // a retry whose day already has a live post at another time: adopted by schedulePublish
+  try {
+    await toScheduled(w2);
+    w2.fp.posts[0].status = "failed"; await tickAt(w2, "07:00:30"); await w2.text(w2.make(), "/hold");
+    Object.assign(w2.fp.posts[0], { status: "scheduled", when: "2026-12-07T07:40:00+08:00" });
+    await w2.text(w2.make(), "/retry"); await tickAt(w2, "07:01:00");
+    assert.equal(w2.day().phase, "SCHEDULED"); assert.equal(w2.day().publish.when_ms, at("07:40")); assert.equal(posts(w2), 1); assert.equal(live(w2), 1);
+  } finally { await w2.close(); }
+});
+
+test("R1 / caption: only a clean failure of THIS day's post is replaced; another caption, or a result with an id, is never deleted", async () => {
+  const w = await jittered();
+  try {
+    await toScheduled(w);
+    w.fp.posts[0].status = "failed"; await tickAt(w, "07:00:30");
+    w.fp.posts[0].caption = "a different caption"; await tickAt(w, "07:02:31");
+    assert.equal(w.day().phase, "PUBLISH_FAILED"); assert.equal(w.day().publish.undeleted_post_id, "p1");
+    assert.ok(!w.fp.calls.some((c) => c.startsWith("DELETE"))); assert.equal(posts(w), 1);
+    assert.ok(alerts(w).some((t) => /carries another caption/.test(t)));
+  } finally { await w.close(); }
+  const w2 = await jittered();
+  try { // a retry is running when the poster's record turns out to hold a post id: UNKNOWN, no delete, no create
+    await toScheduled(w2);
+    w2.fp.posts[0].status = "failed"; await tickAt(w2, "07:00:30");
+    Object.assign(w2.fp.posts[0], { results: { facebook: { id: "1_2" } } }); // status failed, but a Facebook id is on record
+    await tickAt(w2, "07:02:31");
+    assert.equal(w2.day().phase, "PUBLISH_UNKNOWN"); assert.ok(!w2.fp.calls.some((c) => c.startsWith("DELETE"))); assert.equal(posts(w2), 1);
+  } finally { await w2.close(); }
+});
+
+test("the PUBLISHED message omits the post id when there is none (no 'Post null')", async () => {
+  const w = await jittered({ leadMin: 12 });
+  try {
+    await create5xx(w); await w.text(w.make(), "/confirm-published"); await tickAt(w, "05:22");
+    const m = w.sent().find((t) => t.startsWith("PUBLISHED 2026-12-07"));
+    assert.ok(m); assert.doesNotMatch(m, /Post null|Post undefined/);
   } finally { await w.close(); }
 });

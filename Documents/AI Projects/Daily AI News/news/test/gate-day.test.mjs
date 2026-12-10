@@ -268,7 +268,7 @@ test("acc 8: a publish failure inside the retry window can be retried once with 
     await tickAt(w, "07:02");
     assert.equal(w.day().phase, "SCHEDULED");
     assert.equal(w.fp.postCount, 2); // the failed one is not adopted: it is not live
-    assert.equal(w.fp.posts.at(-1).when, "2026-12-07T07:03:00+08:00");
+    assert.equal(w.fp.posts.at(-1).when, "2026-12-07T07:06:00+08:00");
   } finally { await w.close(); }
 });
 

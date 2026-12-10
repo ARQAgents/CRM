@@ -173,7 +173,7 @@ test("commands: /skip /hold /retry /pending /takedown /status /help", () => {
   assert.match(cmd(g.day, "/hold").send[0].text, /Nothing is scheduled/);
   const pf = { ...g.day, phase: "PUBLISH_FAILED", finalized: true, render: { mp4_sha: "x" }, publish: { when_ms: at("07:00") } };
   const rt = cmd(pf, "/retry", ctxAt(g, "07:05"));
-  assert.equal(rt.day.phase, "RENDERED"); assert.equal(rt.day.publish.retry_when, at("07:07")); assert.equal(rt.day.finalized, false);
+  assert.equal(rt.day.phase, "RENDERED"); assert.equal(rt.day.publish.retry_when, at("07:10")); assert.equal(rt.day.finalized, false);
   assert.match(cmd(pf, "/retry", ctxAt(g, "07:30")).send[0].text, /Retry window/);
   assert.match(cmd({ ...pf, render: {} }, "/retry", ctxAt(g, "07:05")).send[0].text, /No rendered video/);
   assert.deepEqual(cmd(g.day, "/takedown 2026-12-05 wrong name").effects, [{ type: "takedown", date: "2026-12-05", reason: "wrong name" }]);

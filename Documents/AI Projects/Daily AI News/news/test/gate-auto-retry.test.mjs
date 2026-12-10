@@ -221,7 +221,7 @@ test("watchdog: an approved cut whose post time is 15+ min past in a final phase
     await toScheduled(w);
     const d0 = w.day(); // a state-machine bug: the day finalizes as something that has nothing to do with the approved, rendered, scheduled cut
     saveDay(dayFile(w), { ...d0, phase: "SKIPPED_PIPELINE", reason: "bug", finalized: true, summary_sent: 1 });
-    w.fp.posts.splice(0); // and the scheduled post is gone
+    w.fp.posts[0].status = "failed"; // and the poster says the post failed
     await tickAt(w, "07:10"); assert.equal(w.day().phase, "SKIPPED_PIPELINE", "not stuck yet: the post time is less than 15 minutes ago");
     await tickAt(w, "07:20");
     assert.ok(w.logs.some((e) => e.evt === "watchdog_stuck" && e.date === D && e.repair === true));
