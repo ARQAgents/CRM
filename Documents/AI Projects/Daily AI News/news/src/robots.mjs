@@ -16,16 +16,20 @@ function globMatch(p, s, anchored) {
   }
 }
 
+// %XX of an unreserved character is that character; other escapes only get upper-case hex (RFC 3986 6.2.2).
+const normPct = (s) => s.replace(/%([0-9a-f]{2})/gi, (m, h) => { const c = String.fromCharCode(parseInt(h, 16)); return /[A-Za-z0-9\-._~]/.test(c) ? c : "%" + h.toUpperCase(); });
+
 const rule = (allow, v) => {
   const anchored = v.endsWith("$");
-  return { allow, pat: (anchored ? v.slice(0, -1) : v).replace(/\*+/g, "*"), anchored, len: v.length };
+  return { allow, pat: normPct((anchored ? v.slice(0, -1) : v).replace(/\*+/g, "*")), anchored, len: v.length };
 };
 
 // robots.txt -> rules of the group naming us, else the "*" group (RFC 9309; longest match wins, allow wins ties).
-// A file with more than MAX_RULES rules or an over-long pattern is not trusted: it reads as disallow-all.
+// The group that applies to us with more than MAX_RULES rules or an over-long pattern is not trusted: disallow-all.
+// Other groups are ignored whatever their size.
 export function parseRobots(text) {
   const groups = [];
-  let cur = null, sawRule = false, count = 0;
+  let cur = null, sawRule = false;
   for (const line of String(text).split(/\r\n|\r|\n/)) {
     const m = line.replace(/#.*/, "").match(/^\s*([A-Za-z-]+)\s*:\s*(.*?)\s*$/);
     if (!m) continue;
@@ -35,17 +39,19 @@ export function parseRobots(text) {
       cur.agents.push(v.toLowerCase());
     } else if ((k === "allow" || k === "disallow") && cur) {
       sawRule = true;
-      if (++count > MAX_RULES || v.length > MAX_PATTERN) return DENY;
-      if (v) cur.rules.push(rule(k === "allow", v));
+      if (v) cur.rules.push({ allow: k === "allow", v });
     }
   }
   const ours = (a) => a === AGENT || AGENT.startsWith(a + "-");
   const mine = groups.filter((g) => g.agents.some(ours));
-  return (mine.length ? mine : groups.filter((g) => g.agents.includes("*"))).flatMap((g) => g.rules);
+  const raw = (mine.length ? mine : groups.filter((g) => g.agents.includes("*"))).flatMap((g) => g.rules);
+  if (raw.length > MAX_RULES || raw.some((r) => r.v.length > MAX_PATTERN)) return DENY;
+  return raw.map((r) => rule(r.allow, r.v));
 }
 
 export function pathAllowed(rules, path) {
   if (path.length > MAX_PATH) return false;
+  path = normPct(path);
   let best = null;
   for (const r of rules) if (globMatch(r.pat, path, r.anchored) && (!best || r.len > best.len || (r.len === best.len && r.allow))) best = r;
   return best ? best.allow : true;

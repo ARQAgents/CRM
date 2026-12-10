@@ -66,7 +66,7 @@ export async function main(argv, { env = process.env, net = realNet, quiet = fal
     const cfg = loadConfig({ env, profile: v.profile, fixturesDir, provider: v.provider });
     const args = { date, now, lang: v.lang, n, dryRun: v["dry-run"], force: v.force, forcePublished: v["force-published"] };
     const outBase = resolve(v["out-dir"] ?? join(ROOT, "out"));
-    const paths = { outDir: join(outBase, date + (args.dryRun ? "-dry" : "")), ledger };
+    const paths = { outDir: join(outBase, date + (args.dryRun ? "-dry" : "")), ledger, pageDates: join(dataDir, "page-dates.json") };
     const netImpl = fixturesDir ? fixtureNet(fixturesDir) : net;
     guardRerun({ args, paths, log }); // refuse a finished date before anything is written
 

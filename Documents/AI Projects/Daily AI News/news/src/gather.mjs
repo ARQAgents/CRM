@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { loadAll } from "./feeds.mjs";
 import { loadSource, expandLeads } from "./pages.mjs";
 import { makeRobots } from "./robots.mjs";
+import { openPageDates } from "./page-dates.mjs";
 import { canonicalize } from "./url.mjs";
 import { enrich, cluster, ledgerItem, matchesLedger, titleNorm } from "./cluster.mjs";
 import { passesGate, scoreCluster } from "./score.mjs";
@@ -62,7 +63,7 @@ async function shortlistRegion(ranked, { want, maxFetch, net, log, domainsOf, al
     const cands = c.members.filter((m) => m.tier < 3).sort((a, b) => a.tier - b.tier || b.published - a.published);
     let best = null;
     for (const m of cands) {
-      const art = await fetchArticle(m.url, { net, domains: domainsOf(m.source), rssContent: m.content, allowLd: allowLdOf(m.source) });
+      const art = await fetchArticle(m.url, { net, domains: domainsOf(m.source), rssContent: m.content, allowLd: allowLdOf(m.source), sameHost: m.leadDerived === true });
       if (art.status === "ok") { best = { m, art }; break; }
       if (art.status === "thin" && art.text.length >= MIN_USABLE_CHARS && (!best || art.text.length > best.art.text.length)) best = { m, art };
     }
@@ -88,7 +89,10 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
 
   const maxAgeMs = sc.backfill_days * 24 * H;
   const robots = makeRobots(net);
-  const feedResults = await loadAll(enabled, { now, maxAgeMs, net, baseDir: fixturesDir, robots }, 6, loadSource);
+  // listing-page dates are remembered between runs (data/page-dates.json); --dry-run reads that file but never writes it
+  const dates = openPageDates(paths.pageDates, { now, readOnly: args.dryRun });
+  const feedResults = await loadAll(enabled, { now, maxAgeMs, net, baseDir: fixturesDir, robots, dates }, 6, loadSource);
+  try { dates.save(); } catch (e) { log.warn(`page-dates cache not saved: ${e.message}`); }
   const leadIds = new Set(enabled.filter((s) => s.role === "lead").map((s) => s.id));
   const feeds = feedResults.map(({ items, ...r }) => r);
   const working = (r) => feedResults.filter((f) => f.ok && f.region === r && !leadIds.has(f.id)).length;

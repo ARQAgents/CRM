@@ -8,13 +8,14 @@ import { decodeEntities } from "./text.mjs";
 import { parseDate, loadFeed } from "./feeds.mjs";
 import { canonicalize, cleanUrl } from "./url.mjs";
 import { makeRobots } from "./robots.mjs";
+import { openPageDates } from "./page-dates.mjs";
 
 export const DEFAULT_MAX_ITEMS = 8;
 export const LEAD_MAX_CANDIDATES = 15; // lead-derived article fetches (= max lead-derived items) per run
 export const LEAD_PER_ITEM = 5;
 export const LEAD_MAX_PAGES = 8; // lead item pages fetched because the feed carried no usable links
 const CONCURRENCY = 4;
-const FETCH_FACTOR = 3; // a listing may mix in old and category links: up to 3x max_items fetches to find max_items in-window ones
+const FETCH_FACTOR = 3; // new (not yet cached) article fetches per run and source: 3x max_items
 const DATE_SEGMENT_TOLERANCE = 2 * 86400e3;
 const NOT_MAIN = new Set(["nav", "footer", "header", "aside", "form", "script", "style", "noscript", "template", "svg", "button", "select"]);
 const VOID = new Set(["br", "img", "hr", "input", "meta", "link", "source", "wbr", "col", "area", "base", "embed", "param", "track"]);
@@ -133,22 +134,24 @@ export function hostsOf(source) {
   return (source.lead_hosts ?? [base, `www.${base}`]).map((h) => h.toLowerCase()).filter((h) => !UGC_HOST.test(h));
 }
 
-// GET one HTML page under robots + domain rules, never leaving the host. null = not allowed or not a 200.
-// Returns {text, url (after same-host redirects), truncated} | null. A redirect to another path is robots-checked again.
+// GET one HTML page under robots + domain rules, never leaving the host. robots.txt is asked before every hop (a disallowed
+// target is never requested). null = not a 200. Returns {text, url (after same-host redirects), truncated}.
 async function getHtml(url, { net, domains, robots, timeoutMs = 10000, maxBytes = HTML_CAP }) {
-  if (!(await robots.allowed(url, domains))) return null;
-  const r = await fetchLimited(url, { net, domains, kind: "article", timeoutMs, maxBytes, sameHost: true });
+  const r = await fetchLimited(url, { net, domains, kind: "article", timeoutMs, maxBytes, sameHost: true, allow: (u) => robots.allowed(u, domains) });
   if (r.status !== 200) return null;
-  if (r.url !== new URL(url).href && !(await robots.allowed(r.url, domains))) return null;
   return { text: r.text, url: r.url, truncated: Buffer.byteLength(r.text) >= maxBytes };
 }
 
-// Fetch an article page and read its title and date. -> {item} | {drop: failed|undated|out_of_window|no_title|date_mismatch}
-async function datedItem(source, url, { now, maxAgeMs, net, robots }) {
+// Fetch an article page and read its title and date. null = could not be fetched (not cacheable, may be transient).
+async function readArticle(source, url, { net, robots }) {
   let page;
-  try { page = await getHtml(url, { net, domains: source.domains, robots }); } catch { return { drop: "failed" }; }
-  if (page == null) return { drop: "failed" };
-  const m = articleMeta(page.text, source.tz);
+  try { page = await getHtml(url, { net, domains: source.domains, robots }); } catch { return null; }
+  if (page == null) return null;
+  return articleMeta(page.text, source.tz);
+}
+
+// What a read article is worth: {item} | {drop: undated|out_of_window|date_mismatch|no_title}
+function judge(source, url, m, { now, maxAgeMs }) {
   if (Number.isNaN(m.published)) return { drop: "undated" };
   if (!inWindow(m.published, now, maxAgeMs)) return { drop: "out_of_window" };
   if (urlDateMismatch(url, m.published)) return { drop: "date_mismatch" };
@@ -156,15 +159,20 @@ async function datedItem(source, url, { now, maxAgeMs, net, robots }) {
   return { item: itemFor(source, { title: m.title, url, published: m.published, summary: m.summary }) };
 }
 
+async function datedItem(source, url, ctx) {
+  const m = await readArticle(source, url, ctx);
+  return m ? judge(source, url, m, ctx) : { drop: "failed" };
+}
+
 const tally = (results) => { const s = {}; for (const r of results) if (r.drop) s[r.drop] = (s[r.drop] ?? 0) + 1; return s; };
 
 // Listing page -> same result shape as loadFeed.
-export async function loadPage(source, { now, maxAgeMs, net, robots = makeRobots(net) }) {
+export async function loadPage(source, { now, maxAgeMs, net, robots = makeRobots(net), dates = openPageDates(null, { now }) }) {
   const t0 = Date.now();
   const res = { id: source.id, region: source.region, ok: false, items: [], ms: 0 };
   try {
     const list = await getHtml(source.url, { net, domains: source.domains, robots, timeoutMs: 20000 });
-    if (list == null) throw new Error("listing not fetchable (robots or HTTP status)");
+    if (list == null) throw new Error("listing not fetchable (HTTP status)");
     if (list.truncated) res.truncated = true;
     const pat = new RegExp(source.link_pattern), hosts = new Set(hostsOf(source));
     const best = new Map(); // canonical url -> link; first occurrence wins
@@ -177,20 +185,35 @@ export async function loadPage(source, { now, maxAgeMs, net, robots = makeRobots
       const k = canonicalize(l.url);
       if (!best.has(k)) best.set(k, l);
     }
-    // Walk the links in page order until max_items in-window articles were found. Listings are not always chronological and
-    // category/tag links match the pattern too, so up to FETCH_FACTOR x max_items fetches are allowed; never more than the remaining need per batch.
-    const queue = [...best.values()], limit = source.max_items ?? DEFAULT_MAX_ITEMS;
-    if (!queue.length) throw new Error("0 items");
-    const items = [], drops = {};
-    let tried = 0;
-    while (queue.length && items.length < limit && tried < FETCH_FACTOR * limit) {
-      const batch = queue.splice(0, Math.min(CONCURRENCY, limit - items.length, FETCH_FACTOR * limit - tried));
-      tried += batch.length;
-      for (const r of await Promise.all(batch.map((l) => datedItem(source, l.url, { now, maxAgeMs, net, robots })))) {
-        if (r.item) items.push(r.item); else drops[r.drop] = (drops[r.drop] ?? 0) + 1;
-      }
+    const links = [...best.values()], limit = source.max_items ?? DEFAULT_MAX_ITEMS;
+    if (!links.length) throw new Error("0 items");
+    // Links we already know (dates cached from earlier runs) cost nothing. Unknown ones are fetched, at most FETCH_FACTOR x
+    // max_items per run, so a listing of any order is fully dated after a few runs and later runs fetch only what is new.
+    const recs = new Map(), todo = [];
+    for (const l of links) { const e = dates.get(source.id, l.url); if (e) recs.set(l.url, { published: e.d ?? NaN, title: e.t ?? "", summary: e.s ?? "" }); else todo.push(l); }
+    const fetched = todo.slice(0, FETCH_FACTOR * limit);
+    let failed = 0;
+    for (let i = 0; i < fetched.length; i += CONCURRENCY) {
+      const batch = fetched.slice(i, i + CONCURRENCY);
+      const got = await Promise.all(batch.map((l) => readArticle(source, l.url, { net, robots })));
+      got.forEach((m, j) => {
+        if (!m) { failed++; return; }
+        recs.set(batch[j].url, m);
+        dates.set(source.id, batch[j].url, { c: now, d: Number.isNaN(m.published) ? null : m.published, t: m.title, s: m.summary });
+      });
     }
-    Object.assign(res, { ok: true, items, total: tried, undated: drops.undated ?? 0, out_of_window: drops.out_of_window ?? 0, failed: drops.failed ?? 0, off_pattern, in_window: items.length });
+    const drops = {}, items = [];
+    for (const l of links) {
+      const m = recs.get(l.url);
+      if (!m) continue;
+      const r = judge(source, l.url, m, { now, maxAgeMs });
+      if (r.item) items.push(r.item); else drops[r.drop] = (drops[r.drop] ?? 0) + 1;
+    }
+    items.sort((a, b) => b.published - a.published);
+    Object.assign(res, {
+      ok: true, items: items.slice(0, limit), total: links.length, cached: links.length - todo.length, fetched: fetched.length, unchecked: todo.length - fetched.length, failed, off_pattern,
+      undated: drops.undated ?? 0, out_of_window: drops.out_of_window ?? 0, date_mismatch: drops.date_mismatch ?? 0, no_title: drops.no_title ?? 0, in_window: Math.min(items.length, limit),
+    });
   } catch (e) { res.error = String(e.message ?? e).slice(0, 200); }
   res.ms = Date.now() - t0;
   return res;
@@ -252,7 +275,7 @@ export async function expandLeads(leadResults, { sources, seenCanon, now, maxAge
   const results = await mapLimit([...picked.values()], (c) => datedItem(c.target, c.url, { now, maxAgeMs, net, robots }));
   stats.fetched = results.length;
   stats.drops = tally(results);
-  const items = results.filter((r) => r.item).map((r) => r.item);
+  const items = results.filter((r) => r.item).map((r) => ({ ...r.item, leadDerived: true })); // the later article fetch stays on the item's host
   stats.items = items.length;
   log?.info(`leads: ${stats.lead_items} lead items, ${stats.pages_fetched} pages, ${stats.links_kept} links kept, ${stats.links_dropped} dropped, ${stats.items} dated items (${JSON.stringify(stats.drops)})`);
   return { items, stats };

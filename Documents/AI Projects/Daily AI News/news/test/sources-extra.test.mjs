@@ -433,3 +433,104 @@ test("page source: cards that start hidden (fade-in opacity:0) on the publisher'
   const net = fakeNet({ "https://lab.test/news": `<div style="opacity:0"><a href="/news/faded">x</a></div>`, "https://lab.test/news/faded": page("2026-12-09T09:00:00Z", "Faded in") });
   assert.deepEqual((await loadPage(LAB, { ...OPTS, net })).items.map((i) => i.title), ["Faded in"]);
 });
+
+// ---------------------------------------------------------------- 6. final round: date cache, per-hop robots, robots normalization
+import { openPageDates, MAX_PER_SOURCE } from "../src/page-dates.mjs";
+import { fetchLimited } from "../src/net.mjs";
+
+const starveNet = (olds, extra = {}) => fakeNet({
+  "https://lab.test/news": [...olds.map((_, i) => `/news/old${i}`), "/news/fresh"].map((p) => `<a href="${p}">x</a>`).join(""),
+  ...Object.fromEntries(olds.map((_, i) => [`https://lab.test/news/old${i}`, page("2026-01-01T00:00:00Z", "old")])), "https://lab.test/news/fresh": page("2026-12-09T09:00:00Z", "Fresh"), ...extra });
+
+test("date cache: a fresh post behind more than 3x max_items old links is found by a later run, and only new links are fetched", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pd-"));
+  const file = join(dir, "state", "page-dates.json");
+  const src = { ...LAB, max_items: 1 }; // 9 old + 1 fresh, 3 new fetches per run
+  const net = starveNet(Array.from({ length: 9 }, (_, i) => i));
+  const runOnce = async (n = net) => { const dates = openPageDates(file, { now: NOW }); const r = await loadPage(src, { ...OPTS, net: n, dates }); dates.save(); return r; };
+  const seen = [];
+  for (let i = 0; i < 4; i++) { const r = await runOnce(); seen.push([r.fetched, r.cached, r.items.length]); }
+  assert.deepEqual(seen, [[3, 0, 0], [3, 3, 0], [3, 6, 0], [1, 9, 1]]); // run 4 reaches the fresh link
+  const calls = net.calls.filter((u) => !u.endsWith("/robots.txt")).length;
+  const again = await runOnce(); // everything is known: only the listing itself is fetched
+  assert.deepEqual([again.fetched, again.cached, again.items.length], [0, 10, 1]);
+  assert.equal(net.calls.filter((u) => !u.endsWith("/robots.txt")).length, calls + 1);
+  assert.ok(JSON.parse(readFileSync(file, "utf8")).lab["https://lab.test/news/fresh"].d > 0);
+});
+
+test("date cache: undated results are cached and re-checked after 7 days; transient failures are not cached; dry-run reads but never writes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pd-"));
+  const file = join(dir, "page-dates.json");
+  const net = fakeNet({ "https://lab.test/news": `<a href="/news/nodate">n</a><a href="/news/down">d</a>`, "https://lab.test/news/nodate": page("", "No date"), "https://lab.test/news/down": { status: 503 } });
+  let dates = openPageDates(file, { now: NOW });
+  let r = await loadPage(LAB, { ...OPTS, net, dates });
+  assert.deepEqual([r.undated, r.failed, r.fetched], [1, 1, 2]);
+  assert.equal(dates.save(), true);
+  const cached = JSON.parse(readFileSync(file, "utf8")).lab;
+  assert.deepEqual(Object.keys(cached), ["https://lab.test/news/nodate"]);
+  // next day: nodate is known, down is retried
+  dates = openPageDates(file, { now: NOW + 86400e3 });
+  r = await loadPage(LAB, { now: NOW + 86400e3, maxAgeMs: WEEK, net, dates });
+  assert.deepEqual([r.cached, r.fetched, r.undated], [1, 1, 1]);
+  // 8 days later the undated one is looked at again
+  dates = openPageDates(file, { now: NOW + 8 * 86400e3 });
+  r = await loadPage(LAB, { now: NOW + 8 * 86400e3, maxAgeMs: WEEK, net, dates });
+  assert.deepEqual([r.cached, r.fetched], [0, 2]);
+  // dry-run: reads the cache, writes nothing
+  const before = readFileSync(file, "utf8");
+  const ro = openPageDates(file, { now: NOW, readOnly: true });
+  await loadPage(LAB, { ...OPTS, net: fakeNet({ "https://lab.test/news": `<a href="/news/z">z</a>`, "https://lab.test/news/z": page("2026-12-09T09:00:00Z", "Z") }), dates: ro });
+  assert.equal(ro.save(), false);
+  assert.equal(readFileSync(file, "utf8"), before);
+});
+
+test("date cache: entries older than 60 days are pruned, each source is capped, a corrupt file starts empty", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pd-"));
+  const file = join(dir, "page-dates.json");
+  const d = openPageDates(file, { now: NOW });
+  d.set("s", "https://x.test/old", { c: NOW - 61 * 86400e3, d: 1, t: "o", s: "" });
+  for (let i = 0; i < MAX_PER_SOURCE + 5; i++) d.set("s", `https://x.test/${i}`, { c: NOW - i * 1000, d: 1, t: "t", s: "" });
+  d.save();
+  const saved = JSON.parse(readFileSync(file, "utf8")).s;
+  assert.equal(Object.keys(saved).length, MAX_PER_SOURCE);
+  assert.equal(saved["https://x.test/old"], undefined);
+  assert.equal(saved["https://x.test/0"].t, "t");
+  writeFileSync(file, "{not json");
+  assert.equal(openPageDates(file, { now: NOW }).get("s", "https://x.test/0"), null);
+});
+
+test("robots is asked before every hop: a redirect into a disallowed path is never requested", async () => {
+  const net = fakeNet({ "https://lab.test/robots.txt": PLAIN("User-agent: *\nDisallow: /private"), "https://lab.test/news/x": { status: 302, location: "/private/p" }, "https://lab.test/private/p": "secret" });
+  const robots = makeRobots(net, { retryMs: 0 });
+  await assert.rejects(fetchLimited("https://lab.test/news/x", { net, domains: ["lab.test"], sameHost: true, allow: (u) => robots.allowed(u, ["lab.test"]) }), /disallowed by robots/);
+  assert.equal(net.calls.includes("https://lab.test/private/p"), false);
+});
+
+test("page source: date_mismatch and no_title drops are counted in the result", async () => {
+  const net = fakeNet({ "https://lab.test/news": `<a href="/news/2024/01/05/a">a</a><a href="/news/untitled">u</a>`, "https://lab.test/news/2024/01/05/a": page("2026-12-09T09:00:00Z", "Re-dated"), "https://lab.test/news/untitled": page("2026-12-09T09:00:00Z", "") });
+  const r = await loadPage({ ...LAB, link_pattern: "^/news/" }, { ...OPTS, net });
+  assert.deepEqual([r.date_mismatch, r.no_title, r.items.length], [1, 1, 0]);
+});
+
+test("robots: percent-escapes are compared normalized (unreserved decoded, hex upper-cased) in pattern and path", () => {
+  const r = parseRobots("User-agent: *\nDisallow: /priv%61te\nDisallow: /a%2fb\n");
+  assert.equal(pathAllowed(r, "/private/x"), false);
+  assert.equal(pathAllowed(r, "/priv%61te/x"), false);
+  assert.equal(pathAllowed(r, "/a%2Fb"), false);
+  assert.equal(pathAllowed(r, "/a%2fb"), false);
+  assert.equal(pathAllowed(r, "/a/b"), true);
+});
+
+test("robots: the rule cap applies only to the group that applies to us", () => {
+  const big = "User-agent: otherbot\n" + Array.from({ length: 1500 }, (_, i) => `Disallow: /p${i}`).join("\n");
+  assert.equal(pathAllowed(parseRobots(`${big}\n\nUser-agent: *\nDisallow: /private\n`), "/ok"), true);
+  assert.equal(pathAllowed(parseRobots(`${big}\n\nUser-agent: *\nDisallow: /private\n`), "/private/x"), false);
+  assert.equal(pathAllowed(parseRobots(big.replace("otherbot", "*")), "/ok"), false);
+});
+
+test("lead-derived items are flagged so their article fetch stays on one host", async () => {
+  const { items } = await run([leadItem(1, link("https://lab.test/blog/a"))], { "https://lab.test/blog/a": page("2026-12-09T08:00:00Z", "A") });
+  assert.equal(items[0].leadDerived, true);
+  const net = fakeNet({ "https://lab.test/a": { status: 302, location: "https://other.test/a" } });
+  assert.equal((await fetchArticle("https://lab.test/a", { net, domains: ["lab.test", "other.test"], sameHost: true })).status, "error");
+});
