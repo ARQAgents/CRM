@@ -18,9 +18,26 @@ function paywalled(ld) {
   return ld.some((raw) => { try { return walk(JSON.parse(raw)); } catch { return false; } });
 }
 
+// Longest articleBody of an Article-type JSON-LD node (also inside @graph or arrays), as plain paragraphs.
+const ARTICLE_TYPE = /Article|BlogPosting|Report/;
+function ldBody(ld) {
+  let best = "";
+  const walk = (n, d) => {
+    if (d > 8 || !n || typeof n !== "object") return;
+    if (typeof n.articleBody === "string" && ARTICLE_TYPE.test([n["@type"]].flat().join(" "))) {
+      const text = n.articleBody.slice(0, 100_000).split(/\n+/).map((p) => stripHtml(p)).filter((p) => p.length >= 40).join("\n\n");
+      if (text.length > best.length) best = text;
+    }
+    for (const v of Array.isArray(n) ? n : Object.values(n)) walk(v, d + 1);
+  };
+  for (const raw of ld) { try { walk(JSON.parse(raw), 0); } catch { /* bad JSON-LD */ } }
+  return best;
+}
+
 // Candidate texts from one page, visible text only, in preference order. Returns {paywalled, candidates:[{via,text}]}.
-// JSON-LD articleBody is NEVER used as text: it is invisible to readers, so an attacker can put anything in it.
-// It is only read for the isAccessibleForFree paywall flag.
+// JSON-LD articleBody is invisible to readers, so an attacker can put anything in it. It is a last resort: used only when the
+// visible page yields less than MIN_USABLE_CHARS (CNBC ships its text only there), never alongside real page text.
+// The isAccessibleForFree flag is read from the same blobs and still blocks.
 export function extractCandidates(html, rssContent = "") {
   const { paras, ld } = extractBlocks(html);
   const out = [];
@@ -31,6 +48,10 @@ export function extractCandidates(html, rssContent = "") {
     add("rss", rp.length ? rp : [stripHtml(rssContent)]);
   }
   add("p", paras.map((p) => p.text).filter((t) => t.length >= 60));
+  if (!out.some((c) => c.via !== "rss" && c.text.length >= MIN_USABLE_CHARS)) {
+    const body = ldBody(ld);
+    if (body.length >= MIN_USABLE_CHARS) out.push({ via: "ld", text: body });
+  }
   return { paywalled: paywalled(ld), candidates: out };
 }
 

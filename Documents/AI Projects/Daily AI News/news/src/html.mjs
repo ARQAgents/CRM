@@ -2,7 +2,7 @@
 // every indexOf result is cached, nesting depth is capped: hostile pages cost O(n), not O(n^2).
 import { decodeEntities, sanitize } from "./text.mjs";
 
-export const HTML_CAP = 300_000;
+export const HTML_CAP = 1_000_000; // = the article fetch byte cap; CNBC puts its text 600 KB into the page
 const MAX_TAG = 4000;
 const MAX_DEPTH = 256;
 const VOID = new Set(["br", "img", "hr", "input", "meta", "link", "source", "wbr", "col", "area", "base", "embed", "param", "track"]);
