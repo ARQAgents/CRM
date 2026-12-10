@@ -336,17 +336,31 @@
     },
     {
       "id": "msai",
-      "outlet": "Microsoft AI",
+      "outlet": "Microsoft",
       "region": "global",
       "tier": 1,
-      "gate": "none",
-      "url": "https://blogs.microsoft.com/ai/feed/",
-      "enabled": false,
-      "reason": "HTTP 410 (2026-12-06 probe)",
+      "gate": "ai",
+      "url": "https://blogs.microsoft.com/feed/",
+      "enabled": true,
       "domains": [
         "microsoft.com"
       ],
-      "tz": "+00:00"
+      "tz": "+00:00",
+      "note": "official blog; the old /ai/feed/ is 410 (2026-12-06). Probed 10 items 2026-12-10"
+    },
+    {
+      "id": "msnews",
+      "outlet": "Microsoft",
+      "region": "global",
+      "tier": 1,
+      "gate": "ai",
+      "url": "https://news.microsoft.com/source/feed/",
+      "enabled": true,
+      "domains": [
+        "microsoft.com"
+      ],
+      "tz": "+00:00",
+      "note": "Microsoft Source newsroom. Probed 10 items 2026-12-10"
     },
     {
       "id": "venturebeat",
@@ -363,18 +377,47 @@
       "tz": "+00:00"
     },
     {
+      "id": "decoder",
+      "outlet": "The Decoder",
+      "region": "global",
+      "tier": 2,
+      "gate": "none",
+      "url": "https://the-decoder.com/feed/",
+      "enabled": true,
+      "domains": [
+        "the-decoder.com"
+      ],
+      "tz": "+00:00",
+      "note": "AI-only outlet; full text extracts (2026-12-10)"
+    },
+    {
+      "id": "cnbc_tech",
+      "outlet": "CNBC",
+      "region": "global",
+      "tier": 2,
+      "gate": "ai",
+      "url": "https://www.cnbc.com/id/19854910/device/rss/rss.html",
+      "enabled": true,
+      "domains": [
+        "cnbc.com"
+      ],
+      "tz": "+00:00",
+      "note": "article body is only in JSON-LD articleBody; needs the extractor change (2026-12-10)"
+    },
+    {
       "id": "metaai",
-      "outlet": "Meta AI",
+      "outlet": "Meta",
       "region": "global",
       "tier": 1,
-      "gate": "none",
-      "url": "https://ai.meta.com/blog/rss/",
-      "enabled": false,
-      "reason": "0 items (2026-12-06 probe)",
+      "gate": "ai",
+      "url": "https://about.fb.com/news/feed/",
+      "enabled": true,
       "domains": [
+        "fb.com",
         "meta.com"
       ],
-      "tz": "+00:00"
+      "tz": "+00:00",
+      "note": "Meta newsroom (Llama/Meta AI releases are announced here); ai.meta.com has no feed. Probed 10 items 2026-12-10"
     },
     {
       "id": "gnews_ph_dc",
