@@ -1,6 +1,7 @@
-import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { enrich, matchesLedger } from "./cluster.mjs";
+import { checkUrl } from "./net.mjs";
 import { stripOutlet } from "./text.mjs";
 import { rankCmp } from "./select.mjs";
 
@@ -44,7 +45,7 @@ export function detectReleases(clusters, { rx, rc, date }) {
     if (c.region !== "global") continue;
     const q = c.members.filter((m) => m.tier < 3 && matchTitle(m.title, rx)).sort((a, b) => a.tier - b.tier || b.published - a.published);
     if (!q.length) continue;
-    const lab = c.members.some((m) => m.tier === 1 && rc.lab_sources.includes(m.source));
+    const lab = q.some((m) => m.tier === 1 && rc.lab_sources.includes(m.source)); // the lab's own title must match
     const outlets = new Set(q.filter((m) => m.tier <= 2).map((m) => m.outlet));
     if (!lab && outlets.size < 2) continue;
     const key = modelKey(q[0].title, rx);
@@ -57,31 +58,48 @@ export function detectReleases(clusters, { rx, rc, date }) {
 export function entryCluster(entry, stop) {
   const members = entry.members.map((m) => enrich(m, stop));
   const lead = [...members].sort((a, b) => a.tier - b.tier || b.published - a.published)[0];
-  return { id: entry.id, region: "global", members, lead, score: entry.score ?? 0, breakdown: entry.breakdown ?? {}, actionable: entry.actionable, tier: Math.min(...members.map((m) => m.tier)), newest: Math.max(...members.map((m) => m.published)), topic: entry.topic ?? null };
+  return { id: entry.id, region: "global", members, lead, score: entry.score ?? 0, breakdown: entry.breakdown ?? {}, actionable: entry.actionable, tier: members.reduce((lo, m) => Math.min(lo, m.tier), 9), newest: members.reduce((hi, m) => Math.max(hi, m.published), 0), topic: entry.topic ?? null };
 }
 
 const realDate = (d) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`));
 const dayNum = (d) => Math.floor(Date.parse(`${d}T00:00:00Z`) / 86400e3);
-const validMember = (m) => !!m && typeof m === "object" && typeof m.url === "string" && m.url !== "" && typeof m.title === "string" && typeof m.outlet === "string" && typeof m.source === "string" && Number.isFinite(m.tier) && Number.isFinite(m.published);
-export const validEntry = (e) => !!e && typeof e === "object" && typeof e.id === "string" && e.id !== "" && (e.key == null || typeof e.key === "string") && realDate(e.queued) && Array.isArray(e.members) && e.members.length > 0 && e.members.every(validMember);
+const str = (v, max) => typeof v === "string" && v.length <= max;
+const validMember = (m) => !!m && typeof m === "object" && str(m.url, 2000) && m.url !== "" && str(m.title, 400) && str(m.outlet, 200) && str(m.source, 100) && (m.summary == null || str(m.summary, 1000)) && (m.content == null || str(m.content, 5000)) && Number.isFinite(m.tier) && Number.isFinite(m.published);
+export const MAX_BACKLOG_BYTES = 2e6;
+// today (optional): an entry queued after tomorrow is a corrupt/forged date
+export const validEntry = (e, today = null) => !!e && typeof e === "object" && str(e.id, 100) && e.id !== "" && (e.key == null || str(e.key, 200)) && realDate(e.queued) && (!today || dayNum(e.queued) <= dayNum(today) + 1) && Array.isArray(e.members) && e.members.length > 0 && e.members.length <= 10 && e.members.every(validMember);
+
+// Re-check a stored entry against the CURRENT sources config: unknown/disabled source, tier change or off-domain URL = member dropped;
+// outlet/tier/gate/region always come from config. null = nothing left.
+export function sanitizeEntry(e, sources) {
+  const members = [];
+  for (const m of e.members) {
+    const s = sources.find((x) => x.id === m.source && x.enabled);
+    if (!s || s.tier !== m.tier || s.tier >= 3 || s.region !== "global") continue;
+    try { checkUrl(m.url, { domains: s.domains }); } catch { continue; }
+    members.push({ ...m, outlet: s.outlet, tier: s.tier, gate: s.gate, region: s.region });
+  }
+  return members.length ? { ...e, members } : null;
+}
 
 // Never throws: a missing file is empty, an unparseable one is renamed to .corrupt and treated as empty, bad entries are skipped.
-export function readBacklog(path, log) {
+export function readBacklog(path, log, { dryRun = false, today = null } = {}) {
   if (!existsSync(path)) return [];
   try {
+    if (statSync(path).size > MAX_BACKLOG_BYTES) throw new Error("file over 2 MB");
     const j = JSON.parse(readFileSync(path, "utf8"));
     if (!j || !Array.isArray(j.entries)) throw new Error("no entries array");
-    return j.entries.filter((e, i) => validEntry(e) || (log?.warn(`release backlog: skipped invalid entry ${i + 1}`), false));
+    return j.entries.filter((e, i) => validEntry(e, today) || (log?.warn(`release backlog: skipped invalid entry ${i + 1}`), false));
   } catch (e) {
-    try { renameSync(path, `${path}.corrupt`); } catch { /* leave it */ }
-    log?.warn(`release backlog unreadable (${e.message}); moved to ${path}.corrupt and starting empty`);
+    if (!dryRun) { try { renameSync(path, `${path}.corrupt`); } catch { /* leave it */ } }
+    log?.warn(`release backlog unreadable (${e.message}); ${dryRun ? "ignored (dry run)" : `moved to ${path}.corrupt`} and starting empty`);
     return [];
   }
 }
 
 export function writeBacklog(path, entries) {
   mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp`;
+  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmp, JSON.stringify({ version: 1, entries }, null, 2));
   renameSync(tmp, path);
 }
@@ -97,14 +115,17 @@ export function removeFromBacklog(path, ids, log) {
 }
 
 // Backlog (oldest first) + fresh finds -> the ordered queue for today's slot. Expired, already-in-ledger and duplicate entries are dropped.
-export function planQueue({ backlog, fresh, ledgerRows, ledgerItems, date, rc, rx, stop, log }) {
+const oldest = (e) => e.members.reduce((lo, m) => Math.min(lo, m.published), Infinity);
+export function planQueue({ backlog, fresh, ledgerRows, ledgerItems, date, rc, rx, stop, log, sources = null }) {
   const ledgerKeys = ledgerRows.map((r) => modelKey(r.title_norm, rx, true)).filter(Boolean);
   const seenIds = new Set(), seenCanon = new Set(), keys = [];
   const queue = [];
-  const sorted = [...backlog].sort((a, b) => a.queued.localeCompare(b.queued) || Math.min(...a.members.map((m) => m.published)) - Math.min(...b.members.map((m) => m.published)));
-  for (const e of [...sorted, ...fresh.map((f) => f.entry)]) {
+  const sorted = [...backlog].sort((a, b) => a.queued.localeCompare(b.queued) || oldest(a) - oldest(b));
+  for (const e0 of [...sorted, ...fresh.map((f) => f.entry)]) {
+    const fromBacklog = backlog.includes(e0);
+    const e = sources ? sanitizeEntry(e0, sources) : e0;
+    if (!e) { log?.info(`release backlog: dropped ${e0.id} (source no longer valid)`); continue; }
     const canons = e.members.map((m) => enrich(m, stop)).map((m) => m.canon).filter(Boolean);
-    const fromBacklog = backlog.includes(e);
     const why = dayNum(date) - dayNum(e.queued) > rc.expire_days ? "expired"
       : e.members.some((m) => matchesLedger(enrich(m, stop), ledgerItems)) || ledgerKeys.some((k) => sameKey(k, e.key)) ? "in_ledger"
       : seenIds.has(e.id) || canons.some((c) => seenCanon.has(c)) || keys.some((k) => sameKey(k, e.key)) ? "duplicate" : null;

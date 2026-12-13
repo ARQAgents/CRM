@@ -138,15 +138,21 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
   const rc = cfg.releases;
   const relOn = rc?.enabled === true && args.n >= 6;
   let relQueue = [], relIds = new Set();
+  const relCanons = new Set();
+  const strictDomains = (id) => sources.find((s) => s.id === id)?.domains ?? []; // unknown source: no domain allowed
   if (relOn) {
     const rx = compileRelease(rc, sc);
-    const fresh = detectReleases(res.all.filter((c) => c.region === "global"), { rx, rc, date });
-    relIds = new Set(fresh.map((f) => f.c.id));
-    relQueue = planQueue({ backlog: readBacklog(paths.releaseBacklog, log), fresh, ledgerRows, ledgerItems, date, rc, rx, stop, log });
-    if (!args.dryRun) { try { writeBacklog(paths.releaseBacklog, relQueue); } catch (e) { log.warn(`release backlog not saved: ${e.message}`); } }
-    log.info(`releases: ${fresh.length} fresh, queue ${relQueue.length}`);
+    try {
+      const fresh = detectReleases(res.all.filter((c) => c.region === "global"), { rx, rc, date });
+      const backlog = readBacklog(paths.releaseBacklog, log, { dryRun: args.dryRun, today: date });
+      relQueue = planQueue({ backlog, fresh, ledgerRows, ledgerItems, date, rc, rx, stop, log, sources });
+      relIds = new Set(relQueue.map((e) => e.id));
+      for (const e of relQueue) for (const m of e.members) { const k = canonicalize(m.url); if (k) relCanons.add(k); }
+      if (!args.dryRun) { try { writeBacklog(paths.releaseBacklog, relQueue); } catch (e) { log.warn(`release backlog not saved: ${e.message}`); } }
+      log.info(`releases: ${fresh.length} fresh, queue ${relQueue.length}`);
+    } catch (e) { log.warn(`release slot disabled for this run (${e.message}); a regular reserve fills it`); relQueue = []; relIds = new Set(); relCanons.clear(); }
   }
-  const byRegion = (r) => res.clusters.filter((c) => c.region === r && !relIds.has(c.id));
+  const byRegion = (r) => res.clusters.filter((c) => c.region === r && !relIds.has(c.id) && !(r === "global" && c.members.some((m) => m.canon && relCanons.has(m.canon))));
   const [g, p] = await Promise.all(["global", "ph"].map((r) => shortlistRegion(byRegion(r), { want, maxFetch: sc.max_fetch_per_region, net, log, domainsOf, allowLdOf })));
 
   const toStory = ({ c, primary, art }) => {
@@ -172,7 +178,8 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
     for (const e of relQueue) {
       if (releasePool.length >= 3 || tried >= rc.max_fetch) break;
       tried++;
-      const r = await shortlistRegion([entryCluster(e, stop)], { want: 1, maxFetch: 1, net, log, domainsOf, allowLdOf });
+      let r;
+      try { r = await shortlistRegion([entryCluster(e, stop)], { want: 1, maxFetch: 1, net, log, domainsOf: strictDomains, allowLdOf }); } catch (err) { log.warn(`release candidate ${e.id} skipped: ${err.message}`); continue; }
       if (r.out.length) releasePool.push({ ...toStory(r.out[0]), release: true }); else relDropped.push(...r.dropped);
     }
   }

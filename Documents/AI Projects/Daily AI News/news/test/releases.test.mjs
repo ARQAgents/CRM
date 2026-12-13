@@ -10,7 +10,8 @@ import { createClient } from "../src/llm/ollama.mjs";
 import { writeStage } from "../src/write.mjs";
 import { assemble, wordsFor } from "../src/assemble.mjs";
 import { enrich } from "../src/cluster.mjs";
-import { compileRelease, matchTitle, modelKey, detectReleases, planQueue, readBacklog, writeBacklog, removeFromBacklog } from "../src/releases.mjs";
+import { buildCut } from "../src/gate/subset.mjs";
+import { sanitizeEntry, validEntry, MAX_BACKLOG_BYTES, compileRelease, matchTitle, modelKey, detectReleases, planQueue, readBacklog, writeBacklog, removeFromBacklog } from "../src/releases.mjs";
 import { startFakeOllama } from "./helpers/fake-ollama.mjs";
 import { validateEpisode } from "../../video/validate.mjs";
 
@@ -132,6 +133,10 @@ test("6-story episode: release first, tagged, 5 regular, ledger rows, valid word
   assert.equal(rows.length, 6);
   assert.ok(rows.some((x) => x.id === "r1") && !rows.some((x) => x.id === "r2"));
   assert.deepEqual(readBacklog(bl).map((e) => e.id), ["r2"]);
+  // a 3-story cut of this 6-story draft must assemble (hard floor relaxed for cuts of a 6-story draft)
+  const ids = meta.stories.slice(0, 3).map((s) => s.id);
+  const cut = buildCut({ episode, meta: { ...meta, stories: meta.stories.map((m, i) => ({ ...m, lines: [{ id: "H", text: episode.stories[i].headline }] })) }, sourcesTxt: readFileSync(join(dir, "out", "sources.txt"), "utf8"), approvedIds: ids, templates: cfg0.templates });
+  assert.equal(cut.episode.stories.length, 3);
 });
 
 test("no release available: the 6th slot is the best regular reserve (3 global + 3 ph)", async () => {
@@ -191,4 +196,74 @@ test("gather --n 6 finds a release in two outlets, keeps it out of the regular l
   const relIds = new Set(g.release_pool.map((s) => s.id));
   assert.ok([...g.shortlist, ...g.reserves].every((s) => !relIds.has(s.id)), "release never doubles as a regular story");
   assert.equal(readBacklog(join(dir, "data", "release-backlog.json")).length, 2);
+});
+
+test("regular story sharing a URL or model name with the release is not repeated", async () => {
+  const r1 = rel("r1", "LabOne");
+  const dup = story("g0", "global", "AlphaCo", "alpha"); // same canonical URL as the release
+  dup.ledger.canonical_urls = [...r1.ledger.canonical_urls];
+  const dup2 = story("g1", "global", "BravoCo", "bravo"); // same model name, different URL
+  r1.primary.title = "LabOne launches GPT-9 today"; dup2.primary.title = "BravoCo says GPT-9 is here, launches it";
+  const rg = regular(); rg[0] = dup; rg[1] = dup2;
+  const { episode, meta } = await run({ pool: rg, release: [r1] });
+  assert.ok(!meta.stories.some((s) => ["g0", "g1"].includes(s.id)));
+  assert.equal(episode.stories.length, 6);
+});
+
+const SRC = [{ id: "openai", outlet: "OpenAI", region: "global", tier: 1, gate: "none", domains: ["openai.com"], enabled: true }, { id: "techcrunch", outlet: "TechCrunch", region: "global", tier: 2, gate: "ai", domains: ["techcrunch.com"], enabled: true }, { id: "off", outlet: "Off", region: "global", tier: 1, domains: ["off.com"], enabled: false }];
+const em = (o) => ({ source: "openai", outlet: "Evil", url: "https://openai.com/a", title: "Introducing GPT-9", summary: "", tier: 1, region: "global", published: T, gate: "ai", ...o });
+test("backlog entries are re-validated against the current config (evil host, tier change, disabled/unknown source)", () => {
+  const e = { id: "e", key: "gpt 9", queued: DATE, members: [em({}), em({ url: "https://evil.example/x" }), em({ tier: 2 }), em({ source: "off", tier: 1 }), em({ source: "nope" }), em({ source: "techcrunch", tier: 2, url: "https://sub.techcrunch.com/y" })] };
+  const s = sanitizeEntry(e, SRC);
+  assert.deepEqual(s.members.map((m) => m.url), ["https://openai.com/a", "https://sub.techcrunch.com/y"]);
+  assert.deepEqual(s.members.map((m) => m.outlet), ["OpenAI", "TechCrunch"]); // outlet comes from config, not the file
+  assert.equal(sanitizeEntry({ ...e, members: [em({ url: "https://evil.example/x" })] }, SRC), null);
+  const q = planQueue({ backlog: [e, { ...e, id: "bad", members: [em({ url: "https://evil.example/x" })] }], fresh: [], ledgerRows: [], ledgerItems: [], date: DATE, rc, rx, stop, sources: SRC });
+  assert.deepEqual(q.map((x) => x.id), ["e"]);
+});
+test("backlog limits: oversized entries/files do not throw; future queued dates rejected; dry run does not rename a corrupt file", () => {
+  const big = { id: "b", key: null, queued: DATE, members: [em({ title: "x".repeat(401) })] };
+  assert.equal(validEntry(big), false);
+  assert.equal(validEntry({ ...big, members: Array.from({ length: 11 }, () => em({})) }), false);
+  assert.equal(validEntry({ id: "f", key: null, queued: "2030-01-01", members: [em({})] }, DATE), false);
+  assert.equal(validEntry({ id: "f", key: null, queued: "2026-12-11", members: [em({})] }, DATE), true);
+  const p = join(dir, "bl.json");
+  writeFileSync(p, JSON.stringify({ version: 1, entries: [big], pad: "x".repeat(MAX_BACKLOG_BYTES) }));
+  assert.deepEqual(readBacklog(p, null, { dryRun: true }), []);
+  assert.ok(existsSync(p) && !existsSync(`${p}.corrupt`));
+  assert.deepEqual(readBacklog(p), []);
+  assert.ok(existsSync(`${p}.corrupt`));
+});
+test("lab rule: the lab member itself must match the release title", () => {
+  const c = clus([lab("OpenAI hires a new CFO"), mem("OpenAI launches GPT-9", { outlet: "A" })], "x");
+  assert.deepEqual(detectReleases([c], { rx, rc, date: DATE }), []);
+});
+test("a 3-story cut of a 6-story draft at ~78 words/story assembles", () => {
+  const sc = (i, region, n = 78) => ({ region, tag: "AI TOOLS", headline: `Headline number ${i}`, script: Array.from({ length: n }, (_, k) => `w${k}`).join(" "), why: "Because it matters.", sources: ["X"] });
+  const a = assemble({ date: DATE, lang: "taglish", stories: [sc(1, "global"), sc(2, "global"), sc(3, "ph")], templates: cfg0.templates, band: { ...wordsFor(6), hardMin: 150 } });
+  assert.ok(a.words.total > 0);
+  const b = assemble({ date: DATE, lang: "taglish", stories: [sc(1, "global", 60), sc(2, "global", 60), sc(3, "ph", 60)], templates: cfg0.templates, band: { ...wordsFor(6), hardMin: 150 } });
+  assert.ok(b.words.total < 300);
+  assert.throws(() => assemble({ date: DATE, lang: "taglish", stories: [sc(1, "global", 60), sc(2, "global", 60), sc(3, "ph", 60)], templates: cfg0.templates }), /hard limits/);
+});
+
+test("run --n 6 end to end (fixtures + fake LLM): valid 6-story episode, release first, release leaves the backlog, the other stays", async () => {
+  const { main } = await import("../src/cli.mjs");
+  const { cpSync } = await import("node:fs");
+  const fx = join(dir, "fx");
+  cpSync(join(import.meta.dirname, "fixtures"), fx, { recursive: true });
+  const art = (t) => `<!doctype html><html><head><title>${t}</title></head><body><article><h1>${t}</h1><p>The company said the new model is available today through its API and apps for all paying customers. Pricing starts at a lower rate than the previous version and the free plan gets limited access. Developers can switch by changing one setting in their tools and agents.</p><p>Early customers said the model handled long documents better and cut costs for small business teams. The company added that documentation and support are available in several languages for startups and teams.</p></article></body></html>`;
+  const item = (t, slug) => `<item><title>${t}</title><link>https://fixtures.test/articles/${slug}</link><pubDate>Sat, 05 Dec 2026 12:00:00 GMT</pubDate><description><![CDATA[<p>${t} for developers and customers.</p>]]></description></item>`;
+  const add = (feed, ...items) => { const p = join(fx, "feeds", feed); writeFileSync(p, readFileSync(p, "utf8").replace("</channel>", `${items.join("")}</channel>`)); };
+  add("lab.xml", item("Zeta AI launches Zeta Claude 9 model for everyone", "rel-a-lab"), item("Beta AI releases Qwen 7 model for developers", "rel-b-lab"));
+  add("press1.xml", item("Zeta AI releases Claude 9 model, says it is available now", "rel-a-press"), item("Beta AI launches Qwen 7 model with lower pricing", "rel-b-press"));
+  for (const s of ["rel-a-lab", "rel-a-press", "rel-b-lab", "rel-b-press"]) writeFileSync(join(fx, "articles", `${s}.html`), art(s));
+  const o = join(dir, "o");
+  const code = await main(["run", "--from-fixtures", "--fixtures-dir", fx, "--now", "2026-12-05T21:00:00Z", "--date", "2026-12-06", "--n", "6", "--out-dir", o, "--data-dir", join(dir, "data")], { quiet: true, env: { OLLAMA_HOST: fake.host, NEWS_PROVIDER: "ollama" } });
+  assert.equal(code, 0);
+  const ep = JSON.parse(readFileSync(join(o, "2026-12-06", "episode.json"), "utf8"));
+  validateEpisode(ep);
+  assert.equal(ep.stories.length, 6);
+  assert.equal(ep.stories[0].tag, "MODEL RELEASE");
+  assert.equal(readBacklog(join(dir, "data", "release-backlog.json")).length, 1);
 });

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
-import { assemble } from "../assemble.mjs";
+import { assemble, wordsFor } from "../assemble.mjs";
 import { sourcesText } from "../write.mjs";
 
 const sha = (s) => createHash("sha256").update(s).digest("hex");
@@ -46,7 +46,7 @@ export function buildCut({ episode, meta, sourcesTxt, approvedIds, templates, mi
   const keep = idx.filter((x) => approvedIds.includes(x.id));
   if (keep.length !== approvedIds.length) throw new Error("approved id not found in the draft");
   if (keep.length < minStories) throw new Error(`only ${keep.length} stories approved, need ${minStories}`);
-  const { episode: cutEp, caption, words, warnings } = assemble({ date: episode.date, lang: episode.lang, stories: keep.map((x) => x.ep), templates });
+  const { episode: cutEp, caption, words, warnings } = assemble({ date: episode.date, lang: episode.lang, stories: keep.map((x) => x.ep), templates, band: episode.stories.length >= 6 ? { ...wordsFor(episode.stories.length), hardMin: 150 } : null });
   const links = parseSources(sourcesTxt);
   const order = cutEp.stories.map((s) => s.headline);
   const src = sourcesText({ date: episode.date, items: order.map((h) => { if (!links.has(h)) throw new Error(`no sources for "${h}"`); return { headline: h, links: links.get(h) }; }) });
