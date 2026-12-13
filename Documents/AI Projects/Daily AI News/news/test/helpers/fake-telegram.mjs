@@ -16,12 +16,14 @@ export async function fakeTelegram({ token = "123456789:AAFakeTokenFakeTokenFake
       if (st.failNext > 0 && m[2] !== "getUpdates") { st.failNext--; return reply(st.failStatus, { ok: false, error_code: st.failStatus, description: "injected" }); }
       switch (m[2]) {
         case "sendMessage": {
+          if (st.sendDelay && String(p.text).startsWith("ALERT: (delayed")) await new Promise((r) => setTimeout(r, st.sendDelay));
           if (st.rejectSend) return reply(400, { ok: false, error_code: 400, description: st.rejectSend });
           const msg = { message_id: st.nextId++, date: Math.floor(st.now() / 1000), chat: { id: p.chat_id }, text: p.text, reply_markup: p.reply_markup };
           st.sent.push(msg); return reply(200, { ok: true, result: msg });
         }
         case "sendVideo": {
           if (st.videoDelay) await new Promise((r) => setTimeout(r, st.videoDelay));
+          if (st.rejectVideo) return reply(400, { ok: false, error_code: 400, description: "Bad Request: wrong file" });
           if (st.failVideo > 0) { st.failVideo--; return reply(500, { ok: false, error_code: 500, description: "injected video failure" }); }
           const msg = { message_id: st.nextId++, date: Math.floor(st.now() / 1000), chat: { id: Number(p.chat_id) }, caption: p.caption, video: p.video };
           st.videos.push(msg); return reply(200, { ok: true, result: msg });

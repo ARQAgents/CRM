@@ -33,10 +33,10 @@ export function createTg({ token, baseUrl = "https://api.telegram.org", fetchImp
     return body.result;
   }
 
-  async function retrying(fn) {
+  async function retrying(fn, max = tries) {
     for (let i = 1; ; i++) {
       try { return await fn(); } catch (e) {
-        if (i >= tries || (e.code >= 400 && e.code < 500 && e.code !== 429)) throw e; // a 4xx (except rate limit) will not get better
+        if (i >= max || (e.code >= 400 && e.code < 500 && e.code !== 429)) throw e; // a 4xx (except rate limit) will not get better
         await sleep(e.retryAfter ? e.retryAfter * 1000 : backoffMs(i - 1));
       }
     }
@@ -45,11 +45,11 @@ export function createTg({ token, baseUrl = "https://api.telegram.org", fetchImp
   return {
     call,
     // Returns the id of every chunk; the keyboard rides on the last one. Throws after `tries` failures; nothing is stored by the caller before this resolves.
-    async send(chatId, text, { markup = null } = {}) {
+    async send(chatId, text, { markup = null, tries: max = tries } = {}) {
       const parts = splitText(text);
       const ids = []; let date = null;
       for (const [i, part] of parts.entries()) {
-        const m = await retrying(() => call("sendMessage", { chat_id: chatId, text: part, disable_web_page_preview: true, ...(markup && i === parts.length - 1 ? { reply_markup: markup } : {}) }));
+        const m = await retrying(() => call("sendMessage", { chat_id: chatId, text: part, disable_web_page_preview: true, ...(markup && i === parts.length - 1 ? { reply_markup: markup } : {}) }), max);
         ids.push(m.message_id); date = m.date ? m.date * 1000 : null; // Telegram's own clock
       }
       return { ids, last: ids.at(-1), date };

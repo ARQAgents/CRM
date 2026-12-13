@@ -1,7 +1,7 @@
 // Spaced video retries (full-draft preview and the cut's own video) and the on-disk queue of alerts Telegram could not take (incident 2026-12-12: 15 min outage).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { world, tickAt, at } from "./helpers/gate-world.mjs";
 
@@ -93,5 +93,67 @@ test("a cut video that keeps failing never blocks the post: it publishes on time
     assert.equal(alerts(w).filter((t) => /video of the cut/.test(t)).length, 1);
     const n = calls(w); await tickAt(w, "05:55"); assert.equal(calls(w), n, "past the post time: no more cut video tries");
     assert.equal(w.day().publish.when_ms, when);
+  } finally { await w.close(); }
+});
+
+// ---------- QA round: red approval, hopeless errors, alert queue hardening ----------
+const seedQ = (w, entries) => writeFileSync(queueFile(w), typeof entries === "string" ? entries : JSON.stringify(entries));
+const qNow = (w) => JSON.parse(readFileSync(queueFile(w), "utf8"));
+const delayed = (w) => w.sent().filter((t) => t.startsWith("ALERT: (delayed"));
+
+test("hopeless errors (Telegram 4xx) give up at once with ONE alert, for the full-draft video and the cut video", async () => {
+  const w = await world({ leadMin: 12 });
+  try {
+    await toAwaiting(w); w.finishRender(0);
+    w.fk.rejectVideo = true; // see below: a 400 on sendVideo
+    await tickAt(w, "05:04");
+    assert.equal(w.day().render.video_failures, 8); assert.equal(calls(w), 1); assert.equal(alerts(w).length, 1); assert.match(alerts(w)[0], /will not be retried/);
+    await tickAt(w, "06:30"); assert.equal(calls(w), 1); assert.equal(alerts(w).length, 1);
+    await decideAll(w, THREE, "06:40"); w.finishRender(0); await tickAt(w, "07:10");
+    assert.equal(w.day().phase, "SCHEDULED"); assert.equal(w.day().cut.video_failures, 8); assert.equal(calls(w), 2);
+    assert.equal(alerts(w).length, 2); assert.match(alerts(w)[1], /video of the cut.*will not be retried.*not affected/);
+  } finally { await w.close(); }
+});
+
+test("alert redelivery runs in the background, with a single attempt, one flush at a time, intent saved before the send", async () => {
+  const w = await world({ leadMin: 12 });
+  try {
+    w.clock.set("05:30"); seedQ(w, [{ text: "x happened", first_at: at("05:20"), next_at: at("05:25"), tries: 0 }]);
+    w.fk.sendDelay = 200; const g = w.make();
+    await g.rawTick(); await g.rawTick(); // the tick does not wait for the redelivery, and a second tick starts no second flush
+    assert.equal(delayed(w).length, 0, "still in flight");
+    assert.ok(qNow(w)[0].next_at >= at("05:30") + 30 * 60e3, "next_at pushed 30 min before the send");
+    await g.drain(); assert.equal(delayed(w).length, 1); assert.equal(w.fk.calls.filter((c) => c.method === "sendMessage" && String(c.params.text).startsWith("ALERT: (delayed")).length, 1); assert.deepEqual(qNow(w), []);
+    // a failing probe is ONE attempt (not tg's 3 tries) and the next probe waits 5 min
+    seedQ(w, [{ text: "y happened", first_at: at("05:20"), next_at: at("05:25"), tries: 0 }]); w.fk.sendDelay = 0; w.fk.failNext = 100;
+    const before = w.fk.calls.filter((c) => c.method === "sendMessage" && String(c.params.text).startsWith("ALERT: (delayed")).length;
+    await w.make().tick(); assert.equal(w.fk.calls.filter((c) => c.method === "sendMessage" && String(c.params.text).startsWith("ALERT: (delayed")).length - before, 1, "single attempt");
+    assert.equal(qNow(w)[0].tries, 1); assert.ok(qNow(w)[0].next_at > at("05:30"));
+  } finally { await w.close(); }
+});
+
+test("redelivery drops an entry Telegram refuses (4xx) and one older than 48 h, with a log line", async () => {
+  const w = await world({ leadMin: 12 });
+  try {
+    w.clock.set("05:30");
+    seedQ(w, [{ text: "refused", first_at: at("05:20"), next_at: at("05:25"), tries: 0 }]); w.fk.rejectSend = "chat not found";
+    await w.make().tick(); assert.deepEqual(qNow(w), []); assert.ok(w.logs.some((e) => e.evt === "alert_dropped" && /refused it \(400\)/.test(e.why)));
+    w.fk.rejectSend = null; w.logs.length = 0;
+    seedQ(w, [{ text: "ancient", first_at: at("05:30") - 49 * 3600e3, next_at: at("05:25"), tries: 3 }]);
+    await w.make().tick(); assert.deepEqual(qNow(w), []); assert.equal(delayed(w).length, 0); assert.ok(w.logs.some((e) => e.evt === "alert_dropped" && e.why === "older than 48 h"));
+  } finally { await w.close(); }
+});
+
+test("a malformed queue entry cannot kill the queue; a corrupt file is logged and set aside; the prefix carries the date when raised on another day", async () => {
+  const w = await world({ leadMin: 12 });
+  try {
+    w.clock.set("05:30");
+    seedQ(w, [null, "junk", { text: 5, next_at: 1 }, { text: "no time" }, { text: "good one", first_at: at("22:15", "2026-12-06"), next_at: at("05:25"), tries: "x" }]);
+    await w.make().tick();
+    assert.equal(delayed(w).length, 1); assert.equal(delayed(w)[0], "ALERT: (delayed, first raised Dec 6 22:15 PHT) good one");
+    seedQ(w, "{not json"); await w.make().tick();
+    assert.ok(w.logs.some((e) => e.evt === "alert_queue_corrupt")); assert.ok(existsSync(`${queueFile(w)}.corrupt`));
+    w.fk.failNext = 100; await tickAt(w, "05:40"); // the queue still works after the corrupt file was replaced
+    w.fk.failVideo = 99; w.fk.failNext = 0;
   } finally { await w.close(); }
 });
