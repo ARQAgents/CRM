@@ -201,7 +201,7 @@ test("14: the typed APPROVE RED waits for the video (still rendering / delivered
   const w3 = await world({ leadMin: 12, specs: red });
   try { // three failed uploads: the founder is told, the typed approval is open
     await toAwaiting(w3); w3.fk.failVideo = 3; w3.finishRender(0);
-    for (const t of ["05:04", "05:05", "05:06"]) await tickAt(w3, t);
+    for (const t of ["05:04", "05:06", "05:11"]) await tickAt(w3, t); // spaced tries: 2 min, then 5 min after the previous failure
     assert.equal(w3.day().render.video_failures, 3); assert.ok(w3.sent().some((t) => t.startsWith("ALERT: the video of the full draft could not be sent 3 times")));
     await w3.decide(w3.make(), 0, "rq"); await w3.text(w3.make(), `APPROVE RED ${w3.day().stories[0].sid6}`);
     assert.equal(w3.day().stories[0].status, "APPROVED");
