@@ -50,9 +50,9 @@ export function createRunner({
   const runDir = join(root, "run"), logDir = join(root, "logs");
   const jobs = new Map(); // pid -> {kind, record, done, child}
   const defaults = {
-    pipeline: ({ date, lang }) => ({
+    pipeline: ({ date, lang, n }) => ({
       file: execPath, cwd: repoRoot, env: childEnv({ ANTHROPIC_API_KEY: secrets.ANTHROPIC_API_KEY }, srcEnv),
-      argv: [join(repoRoot, "bin", "news.mjs"), "run", "--lang", lang, "--date", date, "--provider", "anthropic", "--data-dir", dataDir, "--out-dir", outRoot],
+      argv: [join(repoRoot, "bin", "news.mjs"), "run", "--lang", lang, ...(n ? ["--n", String(n)] : []), "--date", date, "--provider", "anthropic", "--data-dir", dataDir, "--out-dir", outRoot],
     }),
     render: ({ cutDir, episodePath }) => ({
       file: execPath, cwd: join(repoRoot, "..", "video"), env: childEnv({ KOKORO_CACHE: secrets.KOKORO_CACHE }, srcEnv),

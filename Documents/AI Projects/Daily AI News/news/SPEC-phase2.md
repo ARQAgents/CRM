@@ -185,3 +185,7 @@ Keep 2 years then delete: `out/<date>/sources/`, `episode.json`, `episode.meta.j
 3. Confirm render.p95_min after cody's G7 render timing (it sizes the render timeout only).
 4. Confirm the Page id and the live poster install path on the G7; renew the FB Page token if still expired.
 5. Accept the single-person correction SLA risk (no backup responder) or name one.
+
+## Model-release slot (6-story episodes)
+
+Production runs `--n 6` (`config/gate.json` `pipeline.n`): 5 regular stories (2 PH + 3 global, or 3 + 3 when no release) plus one dedicated "Model release" story, ordered first and tagged `MODEL RELEASE`. Detection, lists and expiry live in `config/releases.json` (verb + model family in a title, no hype/funding/benchmark terms, and a tier-1 lab feed or 2+ tier<=2 outlets). Global only. Extra releases wait in `data/release-backlog.json` (oldest first, expire after 5 days); an entry leaves it only when written into a draft or when it fails verification. Backlog entries are re-fetched and run through the same article fetch, verification, legal gates and Haiku fact-check as any story. No usable release = the 6th slot is the best regular reserve. For n=6 the spoken-word targets are 470-590 (hard 300-670); n<=5 is unchanged (400-500, hard 300-560). Code: `src/releases.mjs`, `gather.json` `release_pool`, `writeStage`. Tests: `test/releases.test.mjs`.

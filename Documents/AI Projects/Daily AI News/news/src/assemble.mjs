@@ -3,6 +3,9 @@ import { countWords } from "./verify.mjs";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 export const WORDS = { hardMin: 300, hardMax: 560, min: 400, max: 500 };
+// 6 stories (5 regular + the dedicated model-release slot) need a longer episode; n<=5 is unchanged
+export const WORDS6 = { hardMin: 300, hardMax: 670, min: 470, max: 590 };
+export const wordsFor = (n) => (n >= 6 ? WORDS6 : WORDS);
 export const CAPTION_MAX = 600;
 
 const fill = (tpl, d) => tpl.replace("{weekday}", d.weekday).replace("{month}", d.month).replace("{day}", d.day);
@@ -29,12 +32,13 @@ export function assemble({ date, lang, stories, templates, enforceMin = false })
   };
   validateEpisode(episode);
 
+  const W = wordsFor(stories.length);
   const warnings = [];
   const wc = { intro: countWords(episode.intro), bridge: episode.bridge ? countWords(episode.bridge) : 0, outro: countWords(episode.outro), stories: ordered.map((s) => countWords(s.script)) };
   wc.total = wc.intro + wc.bridge + wc.outro + wc.stories.reduce((a, b) => a + b, 0);
-  if (enforceMin && wc.total < WORDS.min) throw Object.assign(new Error(`episode has ${wc.total} spoken words, below the ${WORDS.min} minimum`), { tooShort: true, total: wc.total });
-  if (wc.total < WORDS.hardMin || wc.total > WORDS.hardMax) throw new Error(`episode has ${wc.total} spoken words, hard limits ${WORDS.hardMin}-${WORDS.hardMax}`);
-  if (wc.total < WORDS.min || wc.total > WORDS.max) warnings.push(`episode words ${wc.total} outside target ${WORDS.min}-${WORDS.max}`);
+  if (enforceMin && wc.total < W.min) throw Object.assign(new Error(`episode has ${wc.total} spoken words, below the ${W.min} minimum`), { tooShort: true, total: wc.total });
+  if (wc.total < W.hardMin || wc.total > W.hardMax) throw new Error(`episode has ${wc.total} spoken words, hard limits ${W.hardMin}-${W.hardMax}`);
+  if (wc.total < W.min || wc.total > W.max) warnings.push(`episode words ${wc.total} outside target ${W.min}-${W.max}`);
 
   // every story gets a bullet. Too long for 600 chars: shorter hook first, then the longest headlines fall back to their tags.
   // legal footer: source outlets + the AI-assisted disclaimer (links go in sources.txt)

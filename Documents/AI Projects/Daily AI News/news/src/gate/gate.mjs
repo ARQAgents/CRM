@@ -239,7 +239,7 @@ export function createGate(deps) {
       }
       case "start_pipeline": {
         let d = to(day, "GATHERING", { pipeline: { started_at: now, pid: null, exit: null }, run_id: null });
-        const { pid } = runner.start("pipeline", { date, lang: cfg.lang, outDir: P.out(date) });
+        const { pid } = runner.start("pipeline", { date, lang: cfg.lang, n: cfg.pipeline?.n, outDir: P.out(date) });
         save({ ...d, pipeline: { ...d.pipeline, pid } });
         return true;
       }

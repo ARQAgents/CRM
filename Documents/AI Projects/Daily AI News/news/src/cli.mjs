@@ -17,7 +17,7 @@ const USAGE =`usage: news <gather|write|run|ledger|spend> [flags]
   gather | write | run        run one stage or both
   ledger mark <date> <published|rejected>
   spend                      print total LLM spend vs the cap
-flags: --date YYYY-MM-DD  --lang taglish|en  --n 4  --dry-run  --force  --now <iso>
+flags: --date YYYY-MM-DD  --lang taglish|en  --n 4 (6 = 5 stories + the model-release slot)  --dry-run  --force  --now <iso>
        --from-fixtures  --profile acer|g7  --provider anthropic|ollama  --factcheck (P2, not implemented)
 exit:  0 ok, 1 bug/refused, 2 <3 stories, 3 feeds below minimum, 4 LLM unavailable, 5 spend cap reached`;
 
@@ -58,7 +58,7 @@ export async function main(argv, { env = process.env, net = realNet, quiet = fal
     const date = v.date ?? new Date(now + 8 * 3600e3).toISOString().slice(0, 10); // Manila calendar date
     if (!realDate(date)) throw new ExitError(EXIT.BUG, `bad --date "${date}"`);
     const n = Number(v.n);
-    if (!Number.isInteger(n) || n < 3 || n > 5) throw new ExitError(EXIT.BUG, "--n must be 3, 4 or 5");
+    if (!Number.isInteger(n) || n < 3 || n > 6) throw new ExitError(EXIT.BUG, "--n must be 3 to 6");
     if (!["taglish", "en"].includes(v.lang)) throw new ExitError(EXIT.BUG, `--lang must be taglish or en`);
     if (v.factcheck) log.warn("--factcheck is a P2 stub: not implemented, ignoring");
 
@@ -66,7 +66,7 @@ export async function main(argv, { env = process.env, net = realNet, quiet = fal
     const cfg = loadConfig({ env, profile: v.profile, fixturesDir, provider: v.provider });
     const args = { date, now, lang: v.lang, n, dryRun: v["dry-run"], force: v.force, forcePublished: v["force-published"] };
     const outBase = resolve(v["out-dir"] ?? join(ROOT, "out"));
-    const paths = { outDir: join(outBase, date + (args.dryRun ? "-dry" : "")), ledger, pageDates: join(dataDir, "page-dates.json") };
+    const paths = { outDir: join(outBase, date + (args.dryRun ? "-dry" : "")), ledger, pageDates: join(dataDir, "page-dates.json"), releaseBacklog: join(dataDir, "release-backlog.json") };
     const netImpl = fixturesDir ? fixtureNet(fixturesDir) : net;
     guardRerun({ args, paths, log }); // refuse a finished date before anything is written
 

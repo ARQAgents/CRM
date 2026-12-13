@@ -1,0 +1,11 @@
+{
+  "_note": "Dedicated 'Model release' slot (global only). An episode is 5 regular stories + 1 release story = 6. A cluster is a major model release when a member title (outlet suffix stripped) matches a verb AND a model family, matches no exclude/hype term, AND either a tier-1 lab feed (lab_sources) is in the cluster or 2+ different tier<=2 outlets carry a matching title. Verb/exclude terms are case-insensitive regexes; families are CASE-SENSITIVE regexes. When several releases qualify the best fills today's slot and the rest wait in data/release-backlog.json (oldest first, expire after expire_days). Entries leave the backlog only when written into an episode draft or when they fail verification. No qualifying release (or all fail) = the 6th slot is the best regular reserve. Edit the lists here, not in code.",
+  "enabled": true,
+  "tag": "MODEL RELEASE",
+  "expire_days": 5,
+  "max_fetch": 4,
+  "lab_sources": ["openai", "anthropic", "deepmind", "googleai", "metaai", "xai", "msai", "msnews", "nvidia"],
+  "verbs": ["\\blaunch(es|ed)?\\b", "\\breleas(e|es|ed)\\b", "\\bintroduc(es|ed|ing)\\b", "\\bunveil(s|ed)?\\b", "\\bdebut(s|ed)?\\b", "\\bnow available\\b", "\\broll(s|ed)? out\\b", "\\brolling out\\b", "\\bannounc(es|ed)\\b", "\\bopen[- ]sources?\\b"],
+  "families": ["\\bGPT\\b", "\\bo[1-9](-mini|-pro)?\\b", "\\bClaude\\b", "\\bGemini\\b", "\\bGemma\\b", "\\bLlama\\b", "\\bGrok\\b", "\\bMistral\\b", "\\bMixtral\\b", "\\bQwen", "\\bDeepSeek", "\\bPhi-?\\d", "\\bNova\\b", "\\bSora\\b", "\\bVeo\\b", "\\bImagen\\b", "\\bMidjourney\\b", "\\bStable Diffusion\\b", "\\bKimi\\b", "\\bGLM\\b", "\\bCommand [AR]\\b", "\\bNemotron\\b", "\\bERNIE\\b", "\\bFLUX\\b"],
+  "exclude": ["\\bsues?\\b", "\\bsued\\b", "\\bvaluation\\b", "\\bfunding\\b", "\\binvest(s|ed|ment|ors?)?\\b", "\\bacquir", "\\bdeprecat", "\\bshut(s|ting)? down\\b", "\\bretir(es|ed|ing)\\b", "\\bplans? to\\b", "\\bwill (launch|release|unveil|introduce)\\b", "\\bvs\\.?\\b", "\\bversus\\b", "\\bClaude Code\\b", "\\bGemini CLI\\b", "\\bwhy\\b", "\\bhow to\\b", "\\?$"]
+}

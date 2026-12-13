@@ -8,7 +8,8 @@ import { buildContext, verifyStory, feedback, checkQuote, quotePieces, looseNorm
 import { sanitize } from "./text.mjs";
 import { banViolations } from "./bans.mjs";
 import { pickEpisode } from "./select.mjs";
-import { assemble } from "./assemble.mjs";
+import { assemble, wordsFor } from "./assemble.mjs";
+import { removeFromBacklog } from "./releases.mjs";
 import { readLedger, commitEpisode, dropDrafted, hasEpisodeRows, hasPublishedRows } from "./ledger.mjs";
 import { ExitError, EXIT } from "./exit-codes.mjs";
 import { writeJson } from "./gather.mjs";
@@ -112,15 +113,32 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
   };
 
   const pool = [...g.shortlist, ...g.reserves];
-  const byId = new Map(pool.map((c) => [c.id, c]));
-  const targetFor = (n) => Math.round((450 - FIXED_NON_STORY_WORDS) / n);
+  const relPool = args.n >= 6 ? (g.release_pool ?? []) : [];
+  const byId = new Map([...pool, ...relPool].map((c) => [c.id, c]));
+  const targetFor = (n) => Math.round(((wordsFor(n).min + wordsFor(n).max) / 2 - FIXED_NON_STORY_WORDS) / n);
   let bandTarget = targetFor(args.n);
   const results = new Map();
-  let sel, llmFails = 0;
+  let sel, llmFails = 0, rel = null; // rel: the dedicated model-release story (ordered first), null = slot filled by a regular reserve
+  const relTag = cfg.releases?.tag ?? "MODEL RELEASE";
+  const writeRelease = async () => {
+    rel = null;
+    for (const c of relPool) {
+      const prev = results.get(c.id);
+      if (prev?.ok === false) continue;
+      log.info(`writing: [release] ${c.primary.title}`);
+      const r = prev ?? await story(c, { llm, cfg, args, log, bandTarget });
+      results.set(c.id, r);
+      llmFails = !r.ok && /^llm_(http|timeout)$/.test(r.reason) ? llmFails + 1 : 0;
+      if (llmFails >= 3) throw new ExitError(EXIT.LLM_UNAVAILABLE, "LLM stopped responding (3 consecutive failures)");
+      if (r.ok) { rel = { ...r.story, tag: relTag, release: true }; results.set(c.id, { ...r, story: rel }); return; }
+      log.warn(`release candidate dropped (${r.reason}): ${c.primary.title}`);
+    }
+  };
+  const regularWant = () => args.n - (rel ? 1 : 0);
   const pickAndWrite = async () => {
     for (;;) {
-      const live = pool.filter((c) => results.get(c.id)?.ok !== false).map((c) => ({ ...c, actionable: results.get(c.id)?.story?.actionable ?? c.actionable }));
-      sel = pickEpisode(live, args.n);
+      const live = pool.filter((c) => results.get(c.id)?.ok !== false && !(rel && c.topic && c.topic === rel.topic)).map((c) => ({ ...c, actionable: results.get(c.id)?.story?.actionable ?? c.actionable }));
+      sel = pickEpisode(live, regularWant());
       const todo = sel.picks.filter((c) => !results.has(c.id));
       if (!todo.length) break;
       for (const c of todo) {
@@ -134,13 +152,16 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
     }
   };
   try {
+    if (relPool.length) { await writeRelease(); if (rel) rel.topic = byId.get(rel.id).topic; }
     await pickAndWrite();
     // Drops left fewer stories than planned and no reserve could replace them: the survivors were written for a longer
     // episode, so the total would fall under the 400-word floor. Rewrite them once, targeted at the real count.
-    if (haiku && sel.picks.length >= 3 && sel.picks.length < args.n) {
-      bandTarget = targetFor(sel.picks.length);
-      log.warn(`only ${sel.picks.length} of ${args.n} stories survived; rewriting them for ${bandTarget} words each to keep the episode length`);
+    const have = sel.picks.length + (rel ? 1 : 0);
+    if (haiku && have >= 3 && have < args.n) {
+      bandTarget = targetFor(have);
+      log.warn(`only ${have} of ${args.n} stories survived; rewriting them for ${bandTarget} words each to keep the episode length`);
       for (const [id, r] of [...results]) if (r.ok) results.delete(id);
+      if (relPool.length) { await writeRelease(); if (rel) rel.topic = byId.get(rel.id).topic; }
       await pickAndWrite();
     }
   } catch (e) {
@@ -149,8 +170,8 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
   }
 
   const drops = [...results].filter(([, r]) => !r.ok).map(([id, r]) => ({ id, title: byId.get(id).primary.title, reason: r.reason, ...r.detail }));
-  const stories = sel.picks.map((c) => results.get(c.id).story);
-  const writeLog = { model: llm.model, n_target: args.n, band_target_words: bandTarget, picked: stories.length, ph_gap: sel.ph_gap, no_actionable: sel.no_actionable, verify_failures: drops.filter((d) => d.reason === "verify_failed").length, drops,
+  const stories = [...(rel ? [rel] : []), ...sel.picks.map((c) => results.get(c.id).story)];
+  const writeLog = { model: llm.model, n_target: args.n, release: rel ? rel.id : null, band_target_words: bandTarget, picked: stories.length, ph_gap: sel.ph_gap, no_actionable: sel.no_actionable, verify_failures: drops.filter((d) => d.reason === "verify_failed").length, drops,
     review: [...results].filter(([, r]) => r.review).map(([id, r]) => ({ id, title: byId.get(id).primary.title, outcome: r.ok ? "kept" : r.reason, ...r.review })),
     ...(llm.spend ? { spend: llm.spend.summary() } : {}), ms: Date.now() - t0 };
   const mergeRunLog = (extra) => {
@@ -170,7 +191,7 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
     if (!e.tooShort) throw e;
     cleanStale();
     mergeRunLog({ result: "too_short", words: e.total });
-    throw new ExitError(EXIT.TOO_FEW_STORIES, `episode is only ${e.total} spoken words (need 400-500) with ${stories.length} stories; no episode written`);
+    throw new ExitError(EXIT.TOO_FEW_STORIES, `episode is only ${e.total} spoken words (need ${wordsFor(stories.length).min}-${wordsFor(stories.length).max}) with ${stories.length} stories; no episode written`);
   }
   const { episode, caption, words, warnings } = assembled;
   const capBans = banViolations(caption.split("\n").filter((l) => l.startsWith("•")).join("\n"));
@@ -183,7 +204,7 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
       const c = byId.get(s.id);
       const visible = looseNorm(c.window_text);
       return {
-        id: s.id, region: s.region, outlet: c.primary.outlet, url: c.primary.url, source_urls: c.members.map((m) => m.url),
+        id: s.id, region: s.region, ...(s.release ? { release: true } : {}), outlet: c.primary.outlet, url: c.primary.url, source_urls: c.members.map((m) => m.url),
         single_source: c.single_source === true, text_via: c.primary.via,
         claims: s.claims.map((q) => ({ quote: q, visible: visible.includes(looseNorm(q)) })),
         regenerated: s.regenerated, ...(s.review ? { review: s.review } : {}), text_status: c.text_status, ledger_id: s.id,
@@ -212,6 +233,8 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
   if (!args.dryRun) {
     const rows = stories.map((s) => ({ id: s.id, date, state: "drafted", region: s.region, ...byId.get(s.id).ledger, run_id: g.run_id }));
     commitEpisode(paths.ledger, date, rows, { force: args.force, forcePublished: args.forcePublished });
+    // the release leaves the backlog only now that it is in a draft; candidates that failed verification are dropped too (transport errors keep theirs)
+    if (relPool.length) removeFromBacklog(paths.releaseBacklog, [...(rel ? [rel.id] : []), ...relPool.filter((c) => { const r = results.get(c.id); return r?.ok === false && !r.reason.startsWith("llm_"); }).map((c) => c.id)], log);
   }
   return { episode, caption, meta, writeLog };
 }
