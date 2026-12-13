@@ -43,8 +43,8 @@ test("parseEdition: takes and unknown types are ignored; person via attribution 
     nug({ id: "w", type: "wat", headline: "Sam Altman again", attribution: "Sam Altman" }),
   ]);
   assert.equal(r.seen, 2);
-  assert.deepEqual(r.items.filter((i) => i.kind === "person").map((i) => [i.person, i.nugget_id]), [["amodei", "q"], ["musk", "h"]]);
-  assert.ok(!r.items.some((i) => i.nugget_id === "t" || i.nugget_id === "w"));
+  assert.deepEqual(r.items.filter((i) => i.kind === "person").map((i) => [i.person, i.nugget_id]), [["amodei", "2026-12-05#1"], ["musk", "2026-12-05#2"]]);
+  assert.ok(!r.items.some((i) => i.nugget_id === "2026-12-05#0" || i.nugget_id === "2026-12-05#3"));
 });
 
 test("parseEdition: topic entities, ignore list, min entities; id sanitised; caps on count and string length", () => {
@@ -54,7 +54,7 @@ test("parseEdition: topic entities, ignore list, min entities; id sanitised; cap
   assert.equal(r.items.filter((i) => i.nugget_id === "2026-12-05#1").length, 0); // one entity at most: no tip
   const many = parse(Array.from({ length: 200 }, (_, i) => nug({ id: `n${i}`, headline: `Zeta Labs launch ${i} API` })));
   assert.equal(many.seen, 60);
-  const long = parse([nug({ headline: `Zeta Labs ${"x".repeat(5000)}`, attribution: "y".repeat(5000) })]);
+  const long = parse([nug({ headline: `Zeta Labs API ${"x".repeat(5000)}`, attribution: "y".repeat(5000) })]);
   assert.ok(long.items.length >= 1);
   assert.deepEqual(parse([{ headline: 3 }, null, "str"]).items, []);
   assert.throws(() => parseEdition({ nuggets: "x" }, { edition_date: "d", tc: tc0, rx, stop }), /no nuggets/);
@@ -67,7 +67,7 @@ test("parseEdition: release tip needs category models AND a release-pattern head
     nug({ id: "c", category: "models", headline: "Why Claude Opus 7 matters" }),
     nug({ id: "d", category: "models", headline: "OpenAI could launch GPT-6 soon" }),
   ]);
-  assert.deepEqual(r.releases.map((x) => [x.nugget_id, x.key]), [["a", "claude opus 5"]]);
+  assert.deepEqual(r.releases.map((x) => [x.nugget_id, x.key]), [["2026-12-05#0", "claude opus 5"]]);
 });
 
 // ---------- scoring ----------
@@ -90,8 +90,8 @@ test("person boost applied, recorded in breakdown and tip, other clusters untouc
   const base = build(null);
   const res = build(withTips(person("altman", ["Sam Altman", "Altman"])));
   const a = byTitle(res, "Sam Altman"), a0 = byTitle(base, "Sam Altman");
-  assert.equal(a.score, a0.score + 15);
-  assert.equal(a.breakdown.tip, 15);
+  assert.equal(a.score, a0.score + 8);
+  assert.equal(a.breakdown.tip, 8);
   assert.deepEqual(a.tip, { kind: "person", nugget_id: "p-altman", edition_date: "2026-12-05" });
   assert.equal(byTitle(res, "Zeta").score, byTitle(base, "Zeta").score);
   assert.equal(res.boosted.length, 1);
@@ -99,21 +99,21 @@ test("person boost applied, recorded in breakdown and tip, other clusters untouc
 
 test("topic boost needs the minimum shared entities", () => {
   const base = build(null);
-  const two = build(withTips(topic(["zeta", "labs"])));
+  const two = build(withTips(topic(["zeta", "labs", "api"])));
   assert.equal(byTitle(two, "Zeta").score, byTitle(base, "Zeta").score + 8);
   assert.equal(byTitle(two, "Zeta").tip.kind, "topic");
-  const one = build(withTips(topic(["zeta", "unrelated"])));
+  const one = build(withTips(topic(["zeta", "labs", "unrelated"])));
   assert.equal(byTitle(one, "Zeta").score, byTitle(base, "Zeta").score);
 });
 
 test("at most one boost per cluster (best kind wins) and never above max_boost; max_boosted caps the run", () => {
   const base = build(null);
-  const both = build(withTips(topic(["sam", "altman"]), person("altman", ["Altman"])));
-  assert.equal(byTitle(both, "Sam Altman").score, byTitle(base, "Sam Altman").score + 15);
+  const both = build(withTips(topic(["sam", "altman", "openai"]), person("altman", ["Altman"])), { tips: { topic_boost: 5 } });
+  assert.equal(byTitle(both, "Sam Altman").score, byTitle(base, "Sam Altman").score + 8);
   assert.equal(byTitle(both, "Sam Altman").tip.kind, "person");
   const capped = build(withTips(person("altman", ["Altman"])), { tips: { max_boost: 6 } });
   assert.equal(byTitle(capped, "Sam Altman").score, byTitle(base, "Sam Altman").score + 6);
-  const few = build(withTips(person("altman", ["Altman"]), topic(["zeta", "labs"]), topic(["quark", "systems"], "t3")), { tips: { max_boosted: 2 } });
+  const few = build(withTips(person("altman", ["Altman"]), person("zeta", ["Zeta Labs"]), person("quark", ["Quark Systems"])), { tips: { max_boosted: 2 } });
   assert.equal(few.boosted.length, 2);
   const lost = few.all.find((c) => !c.tip); // the lowest base score loses the last slot
   const b0 = (c) => base.all.find((x) => x.id === c.id).score;
@@ -165,7 +165,7 @@ test("release via tip: one tier<=2 outlet + a tip naming the same model qualifie
   assert.deepEqual(detectReleases([one, other, t3], args).map((x) => x.c.id), []);
   const got = detectReleases([one, other, t3], { ...args, tips: relTips });
   assert.deepEqual(got.map((x) => x.c.id), ["one"]);
-  assert.deepEqual(got[0].entry.tip, { nugget_id: "r1", edition_date: "2026-12-05" });
+  assert.deepEqual(got[0].entry.tip, { nugget_id: "2026-12-05#0", edition_date: "2026-12-05" });
   assert.equal(got[0].entry.key, "claude opus 5");
   const wrongTier = rclus([rm("Anthropic releases Claude Opus 5 today", { tier: 2 }), rm("Claude Opus 5 chatter", { tier: 3 })], "mixed");
   assert.equal(detectReleases([wrongTier], { ...args, tips: relTips }).length, 1);
@@ -197,12 +197,12 @@ const fakeNet = (routes) => {
 };
 const good = { "/robots.txt": { status: 200, headers: { "content-type": "text/plain" }, text: "User-agent: *\nDisallow: /admin\nDisallow: /api/admin\n" }, "/agent.json": json(AGENT), "/e/2026-12-05.json": json(EDITION) };
 
-async function run(net, { dryRun = false, tips = {} } = {}) {
-  const cfg = { ...cfg0, tips: { ...tc0, timeout_ms: 1500, ...tips } };
+async function run(net, { dryRun = false, tips = {}, n = 5, cfgOver = {} } = {}) {
+  const cfg = { ...cfg0, ...cfgOver, tips: { ...tc0, timeout_ms: 1500, ...tips } };
   const out = join(dir, "out"), data = join(dir, "data");
   const log = createLog({ quiet: true });
   const paths = { outDir: join(out, DATE + (dryRun ? "-dry" : "")), ledger: join(data, "ledger.jsonl"), pageDates: join(data, "page-dates.json"), releaseBacklog: join(data, "release-backlog.json") };
-  const r = await gather({ cfg, args: { date: DATE, now: NOW, lang: "en", n: 5, dryRun, force: false }, net, log, paths, fixturesDir: FIX });
+  const r = await gather({ cfg, args: { date: DATE, now: NOW, lang: "en", n, dryRun, force: false }, net, log, paths, fixturesDir: FIX });
   const rd = (f) => JSON.parse(readFileSync(join(paths.outDir, f), "utf8"));
   return { r, log, paths, runLog: rd("run.log.json"), cands: rd("candidates.json"), gatherJson: rd("gather.json") };
 }
@@ -212,7 +212,8 @@ test("end to end: boost recorded, only the 2 newest-in-range editions read, take
   const x = await run(net);
   const zeta = x.cands.find((c) => /Zeta Labs/.test(c.title));
   assert.equal(zeta.tip.kind, "topic");
-  assert.equal(zeta.tip.nugget_id, "e1");
+  assert.equal(zeta.tip.nugget_id, "2026-12-05#0"); // position, never the site's id
+  assert.ok(!JSON.stringify(x.runLog).includes('"e1"'));
   assert.equal(zeta.breakdown.tip, 8);
   const t = x.runLog.gather.tips;
   assert.deepEqual([t.editions, t.nuggets_seen, t.nuggets_used, t.boosts_applied, t.errors], [["2026-12-05"], 2, 2, t.boosted.length, []]);
@@ -283,4 +284,78 @@ test("dry run: the tip feed is fetched but nothing is written to the data dir", 
   assert.ok(x.cands.some((c) => c.tip));
   const data = join(dir, "data");
   assert.deepEqual(existsSync(data) ? readdirSync(data) : [], []);
+});
+
+// ---------- review fixes ----------
+test("person/topic boost is 8, topic needs 3 non-generic entities, hype-penalised clusters get none", () => {
+  assert.deepEqual([tc0.person_boost, tc0.topic_boost, tc0.topic_min_entities], [8, 8, 3]);
+  const r = parse([nug({ headline: "OpenAI and Google and Anthropic ship Gemini agents for developers" })]);
+  assert.equal(r.items.filter((i) => i.kind === "topic").length, 0);
+  const hyped = [mk("Sam Altman says OpenAI could cut API pricing for startups")];
+  const res = build(withTips(person("altman", ["Altman"])), {}, hyped);
+  assert.ok(res.all[0].breakdown.hype < 0);
+  assert.ok(!res.all[0].tip);
+  assert.equal(res.boosted.length, 0);
+});
+
+test("release tip: exact model name (gpt 6 never confirms gpt 6 mini), cluster must be >= min_score and not dropped", () => {
+  const args = { rx, rc: cfg0.releases, date: "2026-12-10", minScore: 20 };
+  const t6 = parse([nug({ category: "models", headline: "OpenAI launches GPT-6" })]);
+  const t6m = parse([nug({ category: "models", headline: "OpenAI launches GPT-6 mini" })]);
+  const mini = rclus([rm("OpenAI launches GPT-6 mini today")], "mini");
+  const full = rclus([rm("OpenAI launches GPT-6 today")], "full");
+  assert.deepEqual(detectReleases([mini, full], { ...args, tips: t6 }).map((x) => x.c.id), ["full"]);
+  assert.deepEqual(detectReleases([mini, full], { ...args, tips: t6m }).map((x) => x.c.id), ["mini"]);
+  const low = { ...full, score: 10 }, dropped = { ...full, drop: "no_business_relevance" };
+  assert.equal(detectReleases([low, dropped], { ...args, tips: t6 }).length, 0);
+});
+
+test("pickEditions with the shipped config: a Monday run includes Friday, excludes Thursday", () => {
+  const eds = [{ date: "2026-12-12" }, { date: "2026-12-11" }, { date: "2026-12-10" }];
+  assert.equal(cfg0.tips.max_edition_age_days, 3);
+  assert.deepEqual(pickEditions({ editions: eds }, { date: "2026-12-14", tc: { ...cfg0.tips, max_editions: 5 } }), ["2026-12-12", "2026-12-11"]);
+});
+
+test("loadTips: a fetch that finishes after the timeout cannot change the returned object or the log", async () => {
+  const { loadTips } = await import("../src/tips.mjs");
+  const { makeRobots } = await import("../src/robots.mjs");
+  const slow = { ...good, "/agent.json": json({ editions: [{ date: "2026-12-05" }, { date: "2026-12-04" }] }), "/e/2026-12-05.json": json(EDITION), "/e/2026-12-04.json": () => new Promise((ok) => setTimeout(() => ok(json(EDITION)), 500)) };
+  const net = fakeNet(slow);
+  const warns = [];
+  const t = await loadTips({ tc: { ...tc0, timeout_ms: 250 }, net, robots: makeRobots(net), date: DATE, rx, stop, log: { warn: (m) => warns.push(m) } });
+  const snap = () => JSON.stringify([t.items.length, t.releases.length, t.stats, warns]);
+  const before = snap();
+  assert.deepEqual(t.stats.editions, ["2026-12-05"]);
+  assert.ok(t.stats.errors.length === 1 && warns.length === 1);
+  await new Promise((ok) => setTimeout(ok, 700));
+  assert.equal(snap(), before);
+});
+
+test("backlog tip is whitelisted to {nugget_id <= 40, edition_date}; anything else is dropped", async () => {
+  const { sanitizeEntry, readBacklog, writeBacklog } = await import("../src/releases.mjs");
+  const src = cfg0.sources.sources.find((x) => x.enabled && x.tier < 3 && x.region === "global");
+  const m = { source: src.id, outlet: src.outlet, url: `https://${src.domains[0]}/a`, title: "Acme launches Foo 1", summary: "", tier: src.tier, region: "global", published: T, gate: src.gate };
+  const e = (tip) => ({ id: "x", key: "foo 1", queued: "2026-12-10", topic: null, score: 1, breakdown: {}, actionable: true, members: [m], tip });
+  assert.deepEqual(sanitizeEntry(e({ nugget_id: "d#1", edition_date: "2026-12-05", headline: "leak" }), cfg0.sources.sources).tip, { nugget_id: "d#1", edition_date: "2026-12-05" });
+  for (const bad of [{ nugget_id: "x".repeat(41), edition_date: "2026-12-05" }, { nugget_id: "a", edition_date: "nope" }, "str", { nugget_id: 5, edition_date: "2026-12-05" }])
+    assert.equal(sanitizeEntry(e(bad), cfg0.sources.sources)?.tip, undefined);
+  const p = join(dir, "b.json");
+  writeBacklog(p, [e({ nugget_id: "d#1", edition_date: "2026-12-05", headline: "leak" })]);
+  assert.deepEqual(readBacklog(p)[0].tip, { nugget_id: "d#1", edition_date: "2026-12-05" });
+});
+
+test("release pool: only entries that really made the pool leave the regular pool; never both release and regular", async () => {
+  const over = { releases: { ...cfg0.releases, families: [...cfg0.releases.families, "\\bAgent Builder\\b"], lab_sources: ["fx_lab"] } };
+  const ids = (x) => [...x.gatherJson.shortlist, ...x.gatherJson.reserves].map((s) => s.id);
+  const pooled = await run(fakeNet({}), { n: 6, cfgOver: over });
+  const acme = pooled.gatherJson.release_pool[0]?.id;
+  assert.ok(acme, "Acme release is pooled");
+  assert.ok(!ids(pooled).includes(acme));
+  dir = mkdtempSync(join(tmpdir(), "tips-"));
+  const none = await run(fakeNet({}), { n: 6, cfgOver: { releases: { ...over.releases, max_fetch: 0 } } });
+  assert.equal(none.gatherJson.release_pool.length, 0);
+  assert.equal(none.runLog.gather.releases.queue, 1);
+  assert.ok(ids(none).includes(acme), "queued but not pooled stays a regular story");
+  assert.ok(readFileSync(join(dir, "data", "release-backlog.json"), "utf8").includes(acme), "backlog still records it");
+  for (const x of [pooled, none]) assert.ok(!x.gatherJson.release_pool.some((r) => ids(x).includes(r.id)));
 });

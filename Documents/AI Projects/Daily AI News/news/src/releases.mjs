@@ -40,7 +40,7 @@ export function confirmRelease(members, tips, rx) {
   if (!tips?.releases.length) return null;
   for (const m of members) {
     const k = modelKey(m.title, rx);
-    const t = k && tips.releases.find((r) => sameKey(k, r.key));
+    const t = k && tips.releases.find((r) => r.key === k); // exact model name: "gpt 6" never confirms "gpt 6 mini"
     if (t) return { nugget_id: t.nugget_id, edition_date: t.edition_date };
   }
   return null;
@@ -50,7 +50,7 @@ const KEEP = ["source", "outlet", "url", "title", "summary", "tier", "region", "
 const slim = (m) => { const o = {}; for (const k of KEEP) if (m[k] !== undefined) o[k] = m[k]; if (m.content) o.content = String(m.content).slice(0, 5000); return o; };
 
 // Fresh global clusters (tips: optional tip-feed confirmations, see tips.mjs) -> release candidates, best first: [{c, key, entry}]
-export function detectReleases(clusters, { rx, rc, date, tips = null }) {
+export function detectReleases(clusters, { rx, rc, date, tips = null, minScore = 0 }) {
   const out = [];
   for (const c of clusters) {
     if (c.region !== "global") continue;
@@ -58,7 +58,7 @@ export function detectReleases(clusters, { rx, rc, date, tips = null }) {
     if (!q.length) continue;
     const lab = q.some((m) => m.tier === 1 && rc.lab_sources.includes(m.source)); // the lab's own title must match
     const outlets = new Set(q.filter((m) => m.tier <= 2).map((m) => m.outlet));
-    const tip = !lab && outlets.size < 2 ? confirmRelease(q, tips, rx) : null; // one tier<=2 outlet + a tip naming the same model
+    const tip = !lab && outlets.size < 2 ? (c.drop || c.score < minScore ? null : confirmRelease(q, tips, rx)) : null; // one tier<=2 outlet + a tip naming the same model
     if (!lab && outlets.size < 2 && !tip) continue;
     const key = modelKey(q[0].title, rx);
     out.push({ c, key, entry: { id: c.id, ...(tip ? { tip } : {}), key, queued: date, topic: c.topic ?? null, score: c.score, breakdown: c.breakdown, actionable: !!c.actionable, members: c.members.filter((m) => m.tier < 3).map(slim) } });
@@ -77,6 +77,9 @@ const realDate = (d) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) &
 const dayNum = (d) => Math.floor(Date.parse(`${d}T00:00:00Z`) / 86400e3);
 const str = (v, max) => typeof v === "string" && v.length <= max;
 const validMember = (m) => !!m && typeof m === "object" && str(m.url, 2000) && m.url !== "" && str(m.title, 400) && str(m.outlet, 200) && str(m.source, 100) && (m.summary == null || str(m.summary, 1000)) && (m.content == null || str(m.content, 5000)) && Number.isFinite(m.tier) && Number.isFinite(m.published);
+// tip = {nugget_id, edition_date} and nothing else; anything malformed is dropped (the entry itself stays)
+const cleanTip = (t) => (t && typeof t === "object" && str(t.nugget_id, 40) && t.nugget_id !== "" && realDate(t.edition_date) ? { nugget_id: t.nugget_id, edition_date: t.edition_date } : undefined);
+const withTip = (e) => { const { tip, ...rest } = e; const t = cleanTip(tip); return t ? { ...rest, tip: t } : rest; };
 export const MAX_BACKLOG_BYTES = 2e6;
 // today (optional): an entry queued after tomorrow is a corrupt/forged date
 export const validEntry = (e, today = null) => !!e && typeof e === "object" && str(e.id, 100) && e.id !== "" && (e.key == null || str(e.key, 200)) && realDate(e.queued) && (!today || dayNum(e.queued) <= dayNum(today) + 1) && Array.isArray(e.members) && e.members.length > 0 && e.members.length <= 10 && e.members.every(validMember);
@@ -91,7 +94,7 @@ export function sanitizeEntry(e, sources) {
     try { checkUrl(m.url, { domains: s.domains }); } catch { continue; }
     members.push({ ...m, outlet: s.outlet, tier: s.tier, gate: s.gate, region: s.region });
   }
-  return members.length ? { ...e, members } : null;
+  return members.length ? withTip({ ...e, members }) : null;
 }
 
 // Never throws: a missing file is empty, an unparseable one is renamed to .corrupt and treated as empty, bad entries are skipped.
@@ -101,7 +104,7 @@ export function readBacklog(path, log, { dryRun = false, today = null } = {}) {
     if (statSync(path).size > MAX_BACKLOG_BYTES) throw new Error("file over 2 MB");
     const j = JSON.parse(readFileSync(path, "utf8"));
     if (!j || !Array.isArray(j.entries)) throw new Error("no entries array");
-    return j.entries.filter((e, i) => validEntry(e, today) || (log?.warn(`release backlog: skipped invalid entry ${i + 1}`), false));
+    return j.entries.filter((e, i) => validEntry(e, today) || (log?.warn(`release backlog: skipped invalid entry ${i + 1}`), false)).map(withTip);
   } catch (e) {
     if (!dryRun) { try { renameSync(path, `${path}.corrupt`); } catch { /* leave it */ } }
     log?.warn(`release backlog unreadable (${e.message}); ${dryRun ? "ignored (dry run)" : `moved to ${path}.corrupt`} and starting empty`);
