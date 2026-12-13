@@ -14,6 +14,7 @@ import { readLedger, seenRows } from "./ledger.mjs";
 import { rankCmp } from "./select.mjs";
 import { ExitError, EXIT } from "./exit-codes.mjs";
 import { detectWire } from "./wire.mjs";
+import { loadTips, applyTips } from "./tips.mjs";
 import { compileRelease, detectReleases, entryCluster, planQueue, readBacklog, writeBacklog } from "./releases.mjs";
 
 const H = 3600e3;
@@ -23,7 +24,8 @@ const iso = (t) => new Date(t).toISOString();
 export function writeJson(path, obj) { writeFileSync(path, JSON.stringify(obj, null, 2)); }
 
 // Items -> scored, ledger-filtered clusters for one freshness window.
-export function buildCandidates(items, { now, windowMs, cfg, ledgerItems }) {
+// tips (optional): tip-feed hints that boost a cluster already built from our own feeds, after every drop gate above has run.
+export function buildCandidates(items, { now, windowMs, cfg, ledgerItems, tips = null }) {
   const stop = new Set(cfg.stoplist.stop);
   const drops = { gate: 0, ledger: 0, tier3_only: 0, below_floor: 0, no_relevance: 0 };
   const samples = [];
@@ -47,11 +49,12 @@ export function buildCandidates(items, { now, windowMs, cfg, ledgerItems }) {
     clusters.push({ region, members, lead, ...s, tier: Math.min(...members.map((m) => m.tier)), newest: Math.max(...members.map((m) => m.published)), topic: titleEnts[0] ?? null });
   }
   for (const c of clusters) c.id = sha(c.lead.canon ?? c.lead.url);
+  const boosted = applyTips(clusters, tips, cfg.tips);
   const noRel = clusters.filter((c) => c.drop);
   const kept = clusters.filter((c) => !c.drop && c.score >= cfg.scoring.min_score);
   drops.no_relevance = noRel.length;
   drops.below_floor = clusters.length - kept.length - noRel.length;
-  return { clusters: kept.sort(rankCmp), all: clusters, drops, samples, fresh: fresh.length, passed: passed.length };
+  return { clusters: kept.sort(rankCmp), all: clusters, boosted, drops, samples, fresh: fresh.length, passed: passed.length };
 }
 
 // Walk a region's ranked clusters, fetching article text, until shortlist+reserves are filled.
@@ -124,7 +127,10 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
   const ledgerRows = seenRows(readLedger(paths.ledger, log), date, { excludeDate: args.force ? date : null });
   const ledgerItems = ledgerRows.map((r) => ledgerItem(r, stop));
 
-  const run = (windowMs) => buildCandidates(items, { now, windowMs, cfg, ledgerItems });
+  // tip feed: a ranking hint only; any failure inside is logged and the run goes on without tips
+  let tips = null;
+  try { tips = await loadTips({ tc: cfg.tips, net, robots, date, rx: compileRelease(cfg.releases, sc), stop, log }); } catch (e) { log.warn(`tip feed skipped: ${e.message}`); }
+  const run = (windowMs) => buildCandidates(items, { now, windowMs, cfg, ledgerItems, tips });
   let windowMs = sc.window_hours * H;
   let res = run(windowMs), backfilled = false;
   if (res.clusters.filter((c) => c.region === "global").length < sc.min_global_for_no_backfill) {
@@ -143,7 +149,7 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
   if (relOn) {
     const rx = compileRelease(rc, sc);
     try {
-      const fresh = detectReleases(res.all.filter((c) => c.region === "global"), { rx, rc, date });
+      const fresh = detectReleases(res.all.filter((c) => c.region === "global"), { rx, rc, date, tips });
       const backlog = readBacklog(paths.releaseBacklog, log, { dryRun: args.dryRun, today: date });
       relQueue = planQueue({ backlog, fresh, ledgerRows, ledgerItems, date, rc, rx, stop, log, sources });
       relIds = new Set(relQueue.map((e) => e.id));
@@ -173,6 +179,7 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
   // release pool: the first queue entries whose article text can be fetched (same fetch as any story); the write stage verifies them in order
   const releasePool = [];
   const relDropped = [];
+  const relConfirmed = relOn ? relQueue.filter((e) => e.tip).length : 0;
   if (relOn) {
     let tried = 0;
     for (const e of relQueue) {
@@ -187,7 +194,7 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
   const chosen = new Set([...shortlist, ...reserves].map((s) => s.id));
   const noText = new Set([...g.dropped, ...p.dropped].map((d) => d.id));
   const candidates = res.all.sort(rankCmp).map((c) => ({
-    id: c.id, region: c.region, score: c.score, breakdown: c.breakdown, title: c.lead.title,
+    id: c.id, region: c.region, score: c.score, breakdown: c.breakdown, ...(c.tip ? { tip: c.tip } : {}), title: c.lead.title,
     members: c.members.map((m) => ({ outlet: m.outlet, tier: m.tier, url: m.url, title: m.title })),
     status: shortlist.some((s) => s.id === c.id) ? "shortlist" : chosen.has(c.id) ? "reserve" : noText.has(c.id) ? "no_source_text" : c.drop ? c.drop : c.score < sc.min_score ? "below_floor" : "unfetched",
   }));
@@ -201,7 +208,7 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
     items_in_window_or_backfill: items.length, fresh: res.fresh, passed_gate: res.passed, clusters: res.all.length + res.drops.ledger + res.drops.tier3_only, drops: res.drops, gate_drop_samples: res.samples,
     candidates: { global: byRegion("global").length, ph: byRegion("ph").length }, shortlist: shortlist.length, reserves: reserves.length,
     article_fetch: { ...text_status, no_source_text: g.dropped.length + p.dropped.length },
-    ...(relOn ? { releases: { queue: relQueue.length, pool: releasePool.length, no_source_text: relDropped.length } } : {}), leads: leadStats, backfilled, ms: Date.now() - t0,
+    ...(relOn ? { releases: { queue: relQueue.length, pool: releasePool.length, no_source_text: relDropped.length } } : {}), ...(tips ? { tips: { ...tips.stats, boosts_applied: res.boosted.length, boosted: res.boosted.map((c) => ({ id: c.id, boost: c.breakdown.tip, ...c.tip })), release_confirmations: relConfirmed } } : {}), leads: leadStats, backfilled, ms: Date.now() - t0,
   };
   writeJson(join(paths.outDir, "run.log.json"), { ...runLog, gather: summary, warnings: log.warnings });
   return { gather: gatherOut, summary, feeds };

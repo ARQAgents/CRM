@@ -10,6 +10,7 @@ export const UA = "ARQAgents-DailyNewsBot/1.0 (RSS reader; respects robots and p
 const MAX_HOPS = 3;
 const TYPES = {
   article: /^(text\/html|application\/xhtml\+xml)\b/i,
+  json: /^(application\/([a-z0-9.+-]*\+)?json|text\/plain)\b/i,
   feed: /^(application\/(rss\+xml|atom\+xml|xml|rdf\+xml)|text\/xml|text\/plain)\b/i,
 };
 
@@ -98,7 +99,7 @@ function defaultTransport(url, { ip, timeoutMs, maxBytes }) {
 
 export const realNet = { resolve: defaultResolve, transport: defaultTransport };
 
-// GET with hop-by-hop validation. kind: "article" | "feed". allow(url) -> bool is asked before every hop (robots.txt); sameHost refuses any redirect to another host. Returns {status, text, url}. Throws Rejected on any guard failure.
+// GET with hop-by-hop validation. kind: "article" | "feed" | "json". allow(url) -> bool is asked before every hop (robots.txt); sameHost refuses any redirect to another host. Returns {status, text, url}. Throws Rejected on any guard failure.
 export async function fetchLimited(url, { net: n = realNet, domains = null, kind = "article", timeoutMs = 10000, maxBytes = 1_000_000, retries = 1, sameHost = false, allow = null } = {}) {
   let last;
   for (let attempt = 0; attempt <= retries; attempt++) {
