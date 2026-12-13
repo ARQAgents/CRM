@@ -16,8 +16,8 @@ function dateParts(date, tpl) {
 }
 
 // stories: verified story objects {region, tag, headline, script, why, figure?, sources}. Returns {episode, caption, words, warnings}.
-// enforceMin: an episode under the 400-word target is an error (err.tooShort) instead of a warning.
-export function assemble({ date, lang, stories, templates, enforceMin = false }) {
+// band: optional word limits (a cut of a 6-story draft keeps the 6-story band). enforceMin: an episode under the 400-word target is an error (err.tooShort) instead of a warning.
+export function assemble({ date, lang, stories, templates, enforceMin = false, band = null }) {
   const tpl = templates[lang];
   if (!tpl) throw new Error(`no templates for lang "${lang}"`);
   const global = stories.filter((s) => s.region === "global"), ph = stories.filter((s) => s.region === "ph");
@@ -32,7 +32,7 @@ export function assemble({ date, lang, stories, templates, enforceMin = false })
   };
   validateEpisode(episode);
 
-  const W = wordsFor(stories.length);
+  const W = band ?? wordsFor(stories.length);
   const warnings = [];
   const wc = { intro: countWords(episode.intro), bridge: episode.bridge ? countWords(episode.bridge) : 0, outro: countWords(episode.outro), stories: ordered.map((s) => countWords(s.script)) };
   wc.total = wc.intro + wc.bridge + wc.outro + wc.stories.reduce((a, b) => a + b, 0);

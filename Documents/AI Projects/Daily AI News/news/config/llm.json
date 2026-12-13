@@ -13,7 +13,7 @@
     "retry_delay_ms": 800,
     "cap_php": 50,
     "php_per_usd": 58,
-    "run_cap_usd": 0.10
+    "run_cap_usd": 0.25
   },
   "host": "http://127.0.0.1:11434",
   "num_ctx": 4096,

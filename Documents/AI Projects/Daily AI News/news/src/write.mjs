@@ -9,7 +9,7 @@ import { sanitize } from "./text.mjs";
 import { banViolations } from "./bans.mjs";
 import { pickEpisode } from "./select.mjs";
 import { assemble, wordsFor } from "./assemble.mjs";
-import { removeFromBacklog } from "./releases.mjs";
+import { removeFromBacklog, compileRelease, modelKey, sameKey } from "./releases.mjs";
 import { readLedger, commitEpisode, dropDrafted, hasEpisodeRows, hasPublishedRows } from "./ledger.mjs";
 import { ExitError, EXIT } from "./exit-codes.mjs";
 import { writeJson } from "./gather.mjs";
@@ -120,6 +120,14 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
   const results = new Map();
   let sel, llmFails = 0, rel = null; // rel: the dedicated model-release story (ordered first), null = slot filled by a regular reserve
   const relTag = cfg.releases?.tag ?? "MODEL RELEASE";
+  const rx = cfg.releases ? compileRelease(cfg.releases, cfg.scoring) : null;
+  // a regular story that is the same release (shared URL or same model name) must not repeat it
+  const overlapsRelease = (c) => {
+    if (!rel) return false;
+    const r = byId.get(rel.id);
+    if (c.ledger.canonical_urls.some((u) => r.ledger.canonical_urls.includes(u))) return true;
+    return !!rx && sameKey(modelKey(c.primary.title, rx), modelKey(r.primary.title, rx));
+  };
   const writeRelease = async () => {
     rel = null;
     for (const c of relPool) {
@@ -137,7 +145,7 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
   const regularWant = () => args.n - (rel ? 1 : 0);
   const pickAndWrite = async () => {
     for (;;) {
-      const live = pool.filter((c) => results.get(c.id)?.ok !== false && !(rel && c.topic && c.topic === rel.topic)).map((c) => ({ ...c, actionable: results.get(c.id)?.story?.actionable ?? c.actionable }));
+      const live = pool.filter((c) => results.get(c.id)?.ok !== false && !(rel && c.topic && c.topic === rel.topic) && !overlapsRelease(c)).map((c) => ({ ...c, actionable: results.get(c.id)?.story?.actionable ?? c.actionable }));
       sel = pickEpisode(live, regularWant());
       const todo = sel.picks.filter((c) => !results.has(c.id));
       if (!todo.length) break;
