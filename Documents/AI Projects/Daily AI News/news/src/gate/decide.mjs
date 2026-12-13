@@ -6,6 +6,12 @@ const NOOP = { do: "noop" };
 const MIN = 60e3;
 export const CHECK_EXIT = 3;    // video/build.mjs: the HyperFrames check failed (a bad composition, not a flaky render)
 export const TIMEOUT_EXIT = 124; // the render ran out of time (runner timer or kill_render)
+// Video uploads (the preview of the full draft, the cut's own video) are retried SPACED, never back to back: one outage must not eat every try (2026-12-12: 3 x 4 min inside one 15 min outage).
+// After failure n the next try is due VIDEO_BACKOFF_MIN[min(n-1, 4)] minutes later (2, 5, 10, 20, 30, then every 30); VIDEO_MAX_TRIES failures = give up.
+export const VIDEO_MAX_TRIES = 8;
+const VIDEO_BACKOFF_MIN = [2, 5, 10, 20, 30];
+export const videoRetryMs = (n) => VIDEO_BACKOFF_MIN[Math.min(n - 1, VIDEO_BACKOFF_MIN.length - 1)] * MIN;
+const videoDue = (o, now) => !o.video && (o.video_failures ?? 0) < VIDEO_MAX_TRIES && now >= (o.video_next_at ?? 0);
 const undecided = (s) => s.status === "PENDING" || s.status === "RED_CONFIRM_WAIT";
 
 // Level-triggered scheduler: a pure function of persisted state, the Manila clock and facts probed from outside
@@ -59,7 +65,7 @@ export function decide(day, now, cfg, facts = {}) {
     if (r.failed) return r.failed.notified ? null : { do: "notify_failed" };
     const a = renderStep((reason) => ({ do: "full_failed", reason }));
     if (a) return a.do === "noop" ? null : a;
-    return !r.video && (r.video_failures ?? 0) < 3 && day.tg?.request_sent_at != null ? { do: "send_video" } : null; // 3 failed uploads: the founder reviews without the video (it is then not a "watched" video)
+    return videoDue(r, now) && day.tg?.request_sent_at != null ? { do: "send_video" } : null; // a video that never arrived (or is given up on) is not a "watched" video: the 5-minute path needs r.video
   };
 
   switch (day.phase) {
@@ -112,7 +118,9 @@ export function decide(day, now, cfg, facts = {}) {
       if (!pub.recheck_at && now >= pub.when_ms - cfg.schedule.recheck_lead_min * MIN && now < pub.when_ms) return { do: "recheck_post" };
       if (!pub.recheck_at && now >= pub.when_ms) return { do: "recheck_skipped" }; // the re-check window passed with the gate down
       if (now >= pub.when_ms && now - (pub.last_poll_at ?? 0) >= cfg.poster.poll_sec * 1e3) return { do: "poll_post" };
-      return NOOP;
+      // the cut's own video ("the video that will post") is a courtesy: asked for last, in the background, never delaying or gating a publish step above
+      const c = day.cut;
+      return c && !c.preview && !c.skip && pub.notified_at != null && now < pub.when_ms && videoDue(c, now) ? { do: "send_cut_video" } : NOOP;
     }
     default:
       return NOOP;

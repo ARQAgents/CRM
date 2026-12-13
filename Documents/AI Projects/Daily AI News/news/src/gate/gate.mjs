@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync, rmSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
-import { decide, TIMEOUT_EXIT } from "./decide.mjs";
+import { decide, TIMEOUT_EXIT, VIDEO_MAX_TRIES, videoRetryMs } from "./decide.mjs";
 import { renderStageDir } from "./runner.mjs";
 import { renderDetail, healNote } from "./renderinfo.mjs";
 import { PosterError } from "./poster.mjs";
@@ -47,7 +47,32 @@ export function createGate(deps) {
   const say = (text, opts) => tg.send(chatId, text, opts);
   const clockText = (ms) => (manilaParts(ms).date === manilaDate(clock()) ? manilaParts(ms).hhmm : pht(ms)); // HH:MM today, full date when it is another day
   const quiet = async (fn, what) => { try { return await fn(); } catch (e) { try { log({ evt: "error", what, msg: redactErr(e?.message) }); } catch { /* a broken logger must not break the gate */ } return null; } };
-  const alert = async (text) => { const r = await quiet(() => say(`ALERT: ${shortWinPaths(text)}`), "alert"); if (r === null && alertFallback) await quiet(async () => alertFallback(text), "alert fallback"); return r; };
+  // An alert Telegram could not take is not lost: it is queued on disk (data/alert-queue.json, survives a restart) and redelivered by later ticks with backoff (flushAlerts).
+  // The fallback (healthchecks ping) still fires at once. Queue: identical texts once, at most ALERT_QUEUE_MAX (oldest dropped, logged).
+  const alertQPath = join(dataDir, "alert-queue.json"), ALERT_QUEUE_MAX = 20, ALERT_REDELIVER_MIN = [1, 2, 5, 10, 30];
+  const readAlertQ = () => { try { const q = JSON.parse(readFileSync(alertQPath, "utf8")); return Array.isArray(q) ? q : []; } catch { return []; } };
+  const writeAlertQ = (q) => { mkdirSync(dataDir, { recursive: true }); writeFileSync(`${alertQPath}.tmp`, JSON.stringify(q)); renameSync(`${alertQPath}.tmp`, alertQPath); };
+  const enqueueAlert = (text) => {
+    const q = readAlertQ();
+    if (q.some((e) => e.text === text)) return;
+    q.push({ text, first_at: clock(), next_at: clock() + ALERT_REDELIVER_MIN[0] * MIN, tries: 0 });
+    while (q.length > ALERT_QUEUE_MAX) log({ evt: "alert_dropped", text: oneLine(q.shift().text, 120) });
+    writeAlertQ(q);
+  };
+  const alert = async (text) => {
+    const r = await quiet(() => say(`ALERT: ${shortWinPaths(text)}`), "alert");
+    if (r === null) { await quiet(async () => enqueueAlert(text), "alert queue"); if (alertFallback) await quiet(async () => alertFallback(text), "alert fallback"); }
+    return r;
+  };
+  // One probe per tick: while Telegram is down only the first due alert is tried (each try can itself take a while); the rest wait for it.
+  const flushAlerts = () => quiet(async () => {
+    for (const e of readAlertQ().filter((x) => x.next_at <= clock())) {
+      const ok = await quiet(() => say(`ALERT: (delayed, first raised ${manilaParts(e.first_at).hhmm} PHT) ${shortWinPaths(e.text)}`), "alert redelivery");
+      const q = readAlertQ(), i = q.findIndex((x) => x.text === e.text && x.first_at === e.first_at);
+      if (i >= 0) { if (ok) q.splice(i, 1); else { q[i].tries++; q[i].next_at = clock() + ALERT_REDELIVER_MIN[Math.min(q[i].tries, ALERT_REDELIVER_MIN.length - 1)] * MIN; } writeAlertQ(q); }
+      if (!ok) break;
+    }
+  }, "alert queue flush");
   const notify = (day, prev) => { if (onPhase) Promise.resolve().then(() => onPhase(day, prev)).catch((e) => log({ evt: "error", what: "onPhase", msg: redactErr(e?.message) })); };
   // Where the render in day.render lives: "full" = the preview of the whole draft (also after it was moved under the cut: from_full), "cut" = the render of the cut.
   const renderDir = (day) => (day.render?.dir === "full" || day.render?.from_full ? P.full(day.date) : P.cut(day.date));
@@ -128,6 +153,7 @@ export function createGate(deps) {
   // ---------- the tick ----------
   const tick = async () => {
     await queue(async () => {
+      await flushAlerts();
       const today = manilaDate(clock());
       for (const date of [addDays(today, -1), today]) { await advance(date); await summarize(date); }
     });
@@ -232,6 +258,7 @@ export function createGate(deps) {
       case "full_failed": return failPreview(day, renderReason(day, a.reason));
       case "notify_failed": return notifyFailed(day);
       case "send_video": return sendVideo(day);
+      case "send_cut_video": return sendCutVideo(day);
       case "mark_rendered": if (day.render.dir === "full") return promotePreview(day); to(day, "RENDERED"); return true;
       case "schedule_publish": return schedulePublish(day, to);
       case "recheck_post": return recheckPost(day, to);
@@ -413,7 +440,7 @@ export function createGate(deps) {
     return q;
   };
 
-  // The finished preview goes to the founder as a video, after the cards (which are already out by then). One attempt per tick, 3 tries in all.
+  // The finished preview goes to the founder as a video, after the cards (which are already out by then). One attempt at a time; after a failure decide waits videoRetryMs(n) (2, 5, 10, 20, 30, 30... min) before the next, VIDEO_MAX_TRIES in all.
   function sendVideo(day) {
     const r = day.render, file = mp4Of(day), key = day.date;
     if (uploading.has(key)) return false; // still going
@@ -432,14 +459,43 @@ export function createGate(deps) {
     const d = loadDay(P.day(date)), r = d?.render;
     if (!d || d.corrupt || r?.dir !== "full" || r.mp4_sha !== sha || r.video) { log({ evt: "video_result_ignored", date }); return; } // the day moved on while it uploaded
     if (err) {
-      const n = (r.video_failures ?? 0) + 1;
-      save({ ...d, render: { ...r, video_failures: n } });
+      const n = (r.video_failures ?? 0) + 1, next = clock() + videoRetryMs(n);
+      save({ ...d, render: { ...r, video_failures: n, video_next_at: next } });
       log({ evt: "video_send_failed", date, n, msg: redactErr(err.message) });
-      if (n === 3) await alert(`the video of the full draft could not be sent 3 times (${redactErr(err.message)}). Decide on the cards without it; the post then goes out ${cfg.publish.lead_min} minutes after the upload, with /hold.`);
+      if (d.phase !== "AWAITING_APPROVAL") return; // the day moved on: nothing more to tell
+      // one alert at the 3rd failure and one at the give-up, never one per attempt
+      if (n === 3) await alert(`the video of the full draft could not be sent ${n} times (${redactErr(err.message)}). Still retrying: next try at ${clockText(next)} PHT. Meanwhile decide on the cards without it; if it never arrives the post goes out ${cfg.publish.lead_min} minutes after the upload, with /hold.`);
+      else if (n >= VIDEO_MAX_TRIES) await alert(`gave up sending the video of the full draft after ${n} tries (${redactErr(err.message)}). Decide on the cards without it; the post then goes out ${cfg.publish.lead_min} minutes after the upload, with /hold.`);
       return;
     }
     save({ ...d, render: { ...r, video: { msg_id: m.last, mp4_sha: sha, sent_at: clock(), min_s: minS } } });
     audit(date, { event: "state", reason: `preview video delivered ${isoManila(clock())}: sha256 ${sha.slice(0, 12)}; the 5-minute path needs the last decision >= ${minS} s after delivery`, draft_episode_sha: d.draft?.episode_sha ?? null, cut_sha: r.cut_sha }, true);
+  }
+
+  // The cut's own video ("the video that will post", when the cut is not the preview): same spaced retry, state on day.cut (video / video_failures / video_next_at).
+  // It is a courtesy: the upload to the poster and the post time never wait for it or read it.
+  function sendCutVideo(day) {
+    const key = `cut:${day.date}`, file = P.mp4(day.date), sha = day.render?.mp4_sha;
+    if (uploading.has(key)) return false;
+    const note = healNote(renderStageDir(renderDir(day)));
+    uploading.add(key);
+    inBackground((async () => {
+      let m = null, err = null;
+      try { if (sha256(readFileSync(file)) !== sha) throw new Error("the video of the cut changed on disk"); m = await tg.sendVideo(chatId, file, { caption: `The video that will post.${note ? ` (${note})` : ""}` }); } catch (e) { err = e; }
+      try { await queue(() => applyCutVideo(day.date, sha, m, err)); } finally { uploading.delete(key); }
+    })(), "sending the video of the cut");
+    return false;
+  }
+  async function applyCutVideo(date, sha, m, err) {
+    const d = loadDay(P.day(date)), c = d?.cut;
+    if (!d || d.corrupt || !c || c.video || d.render?.mp4_sha !== sha) { log({ evt: "cut_video_result_ignored", date }); return; }
+    if (!err) { save({ ...d, cut: { ...c, video: { msg_id: m.last, sent_at: clock() } } }); return; }
+    const n = (c.video_failures ?? 0) + 1, next = clock() + videoRetryMs(n);
+    save({ ...d, cut: { ...c, video_failures: n, video_next_at: next } });
+    log({ evt: "video_send_failed", date, what: "cut", n, msg: redactErr(err.message) });
+    if (!["RENDERED", "SCHEDULED"].includes(d.phase)) return;
+    if (n === 3) await alert(`the video of the cut for ${date} could not be sent ${n} times (${redactErr(err.message)}). Still retrying: next try at ${clockText(next)} PHT. The post is not affected.`);
+    else if (n >= VIDEO_MAX_TRIES) await alert(`gave up sending the video of the cut for ${date} after ${n} tries (${redactErr(err.message)}). The post is not affected.`);
   }
 
   // The full draft finished and the cut is exactly it: the video moves under the cut it is posted for (a copy, checked by sha).
@@ -614,7 +670,7 @@ export function createGate(deps) {
           const text = `${dryRun ? "DRY RUN. " : ""}${day.cut.preview ? "Posting the full-draft video" : "Render done"}. Uploading; it will post at about ${clockText(est)}. /hold to stop.${note ? ` (${note})` : ""}`;
           await quiet(() => say(text), "uploading notice");
           // a cut that is not the video delivered with the cards comes with its own video, sent in the background (never inside the queue)
-          if (!day.cut.preview) inBackground(tg.sendVideo(chatId, P.mp4(date), { caption: `The video that will post.${note ? ` (${note})` : ""}` }).catch((e) => log({ evt: "video_send_failed", date, msg: redactErr(e.message) })), "sending the video of the cut");
+          if (!day.cut.preview) sendCutVideo(d); // first try now; failures are retried spaced by decide (send_cut_video), publishing never waits for it
           d = save({ ...d, publish: { ...d.publish, notified_at: clock() } });
         }
         const file = await poster.upload(P.mp4(date), mp4Name(date)); // not moved out of the queue: one intent -> effect -> result chain over loopback
