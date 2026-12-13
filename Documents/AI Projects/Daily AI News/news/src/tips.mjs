@@ -36,7 +36,7 @@ export function parseEdition(ed, { edition_date, tc, rx, stop }) {
     seen++;
     const headline = cap(n.headline, tc.max_string), attribution = cap(n.attribution, tc.max_string);
     if (!headline) return;
-    const nugget_id = typeof n.id === "string" && /^[\w.:-]{1,80}$/.test(n.id) ? n.id : `${edition_date}#${i}`;
+    const nugget_id = `${edition_date}#${i}`; // the site's own id is never kept
     const base = { nugget_id, edition_date };
     const text = norm(`${headline}. ${attribution}`);
     let any = false;
@@ -59,21 +59,23 @@ export async function loadTips({ tc, net, robots, date, rx, stop, log }) {
   if (!tc?.enabled) return null;
   const stats = { editions: [], nuggets_seen: 0, nuggets_used: 0, errors: [] };
   const out = { items: [], releases: [], stats };
+  let closed = false; // set when the race ends: the returned object is final, a late fetch cannot touch it or the log
   const work = async () => {
     const agent = await getJson(`${tc.base}/agent.json`, { tc, net, robots, maxBytes: tc.max_agent_bytes });
     for (const edition_date of pickEditions(agent, { date, tc })) {
       try { // one bad edition does not discard the others
         const ed = await getJson(`${tc.base}/e/${edition_date}.json`, { tc, net, robots, maxBytes: tc.max_edition_bytes });
         const r = parseEdition(ed, { edition_date, tc, rx, stop });
+        if (closed) return;
         out.items.push(...r.items); out.releases.push(...r.releases);
         stats.editions.push(edition_date); stats.nuggets_seen += r.seen; stats.nuggets_used += r.used;
-      } catch (e) { stats.errors.push(`${edition_date}: ${String(e.message ?? e).slice(0, 120)}`); }
+      } catch (e) { if (!closed) stats.errors.push(`${edition_date}: ${String(e.message ?? e).slice(0, 120)}`); }
     }
   };
   let timer;
   try {
     await Promise.race([work(), new Promise((_, no) => { timer = setTimeout(() => no(new Error("timed out")), tc.timeout_ms); timer.unref?.(); })]);
-  } catch (e) { stats.errors.push(String(e.message ?? e).slice(0, 120)); } finally { clearTimeout(timer); }
+  } catch (e) { stats.errors.push(String(e.message ?? e).slice(0, 120)); } finally { closed = true; clearTimeout(timer); }
   if (stats.errors.length) log?.warn(`tip feed: ${stats.errors.join("; ")} (continuing${out.items.length || out.releases.length ? " with what was read" : " without tips"})`);
   return out;
 }
@@ -85,7 +87,7 @@ export function applyTips(clusters, tips, tc) {
   const boosted = [];
   for (const c of [...clusters].sort((a, b) => b.score - a.score)) {
     if (boosted.length >= tc.max_boosted) break;
-    if (c.region !== "global" || c.drop) continue;
+    if (c.region !== "global" || c.drop || c.breakdown?.hype < 0) continue; // hype-penalised clusters get no tip boost
     const text = norm(c.members.map((m) => `${m.title}. ${m.summary ?? ""}`).join(" "));
     const ents = new Set(c.members.flatMap((m) => [...m.ents]));
     let best = null;

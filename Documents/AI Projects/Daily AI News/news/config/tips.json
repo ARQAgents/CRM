@@ -1,5 +1,5 @@
 {
-  "_note": "Tip feed (ranking hint only, never a source). Reads The AI Daily Brief's machine endpoints (https://aidailybrief.ai/agent.json and /e/YYYY-MM-DD.json, robots.txt allows them) for editions dated within max_edition_age_days (3, so a Monday run still sees Friday: the show skips weekends) of the run date, skips type 'take' (opinion), and uses each nugget ONLY to raise the score of a global cluster that already comes from our own enabled tier 1-2 feeds: person_boost when the cluster names a personality the nugget names (attribution or headline), topic_boost when it shares topic_min_entities+ named entities with the nugget headline; at most one boost per cluster, max_boost per cluster, max_boosted clusters per run. A boost can lift a cluster over min_score but never bypasses the ledger, tier-3-only, relevance, legal or verification gates. A nugget in a release_categories category whose headline matches the release title pattern (config/releases.json) counts as one extra confirmation: a cluster with ONE tier<=2 outlet title-matching the same model name qualifies as a release (tier-1 lab rule unchanged). Nugget text is copyrighted and has no source URLs: it is matched in memory, never stored, quoted, cited, credited or sent to any LLM prompt; only nugget id + edition date are logged. Any failure (network, 404, robots, redirect off aidailybrief.ai, bad JSON/shape, over size) logs one warning and the run continues without tips; total budget timeout_ms. Dry runs fetch but write nothing. people: names are matched case-insensitively on word boundaries; keep variants specific (no bare 'Su' or 'Son'). Edit this file, not code.",
+  "_note": "Tip feed (ranking hint only, never a source). Reads The AI Daily Brief's machine endpoints (https://aidailybrief.ai/agent.json and /e/YYYY-MM-DD.json, robots.txt allows them) for editions dated within max_edition_age_days (3, so a Monday run still sees Friday: the show skips weekends) of the run date, skips type 'take' (opinion), and uses each nugget ONLY to raise the score of a global cluster that already comes from our own enabled tier 1-2 feeds: person_boost when the cluster names a personality the nugget names (attribution or headline), topic_boost when it shares topic_min_entities+ named entities with the nugget headline; at most one boost per cluster, max_boost per cluster, max_boosted clusters per run, none for a hype-penalised cluster; topic matching needs 3+ shared entities after topic_ignore (bare company names and generic words never count). A boost can lift a cluster over min_score but never bypasses the ledger, tier-3-only, relevance, legal or verification gates. A nugget in a release_categories category whose headline matches the release title pattern (config/releases.json) counts as one extra confirmation: a cluster with ONE tier<=2 outlet title-matching the exact same model name ('gpt 6' does not confirm 'gpt 6 mini') and a score >= min_score qualifies as a release (tier-1 lab rule unchanged). Nugget text is copyrighted and has no source URLs: it is matched in memory, never stored, quoted, cited, credited or sent to any LLM prompt; the site's nugget ids are never kept either: logs hold only edition date + position. Any failure (network, 404, robots, redirect off aidailybrief.ai, bad JSON/shape, over size) logs one warning and the run continues without tips; total budget timeout_ms. Dry runs fetch but write nothing. people: names are matched case-insensitively on word boundaries; keep variants specific (no bare 'Su' or 'Son'). Edit this file, not code.",
   "enabled": true,
   "base": "https://aidailybrief.ai",
   "domains": ["aidailybrief.ai"],
@@ -12,12 +12,12 @@
   "max_string": 300,
   "types": ["insight", "quote"],
   "release_categories": ["models"],
-  "person_boost": 15,
+  "person_boost": 8,
   "topic_boost": 8,
-  "max_boost": 15,
+  "max_boost": 8,
   "max_boosted": 6,
-  "topic_min_entities": 2,
-  "topic_ignore": ["ai", "new", "says", "report", "reports"],
+  "topic_min_entities": 3,
+  "topic_ignore": ["ai", "new", "says", "report", "reports", "openai", "google", "anthropic", "microsoft", "meta", "nvidia", "amazon", "apple", "xai", "deepmind", "mistral", "deepseek", "developers", "developer", "users", "companies", "company", "model", "models", "agents", "agent", "chatgpt", "gemini", "claude", "gpt", "llm", "data", "cloud", "chips", "chip"],
   "people": [
     { "id": "amodei", "names": ["Dario Amodei", "Amodei", "Dario"] },
     { "id": "altman", "names": ["Sam Altman", "Altman"] },
