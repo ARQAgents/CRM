@@ -35,11 +35,22 @@ export function modelKey(title, rx, ci = false) {
 }
 export const sameKey = (a, b) => !!a && !!b && (a === b || a.startsWith(`${b} `) || b.startsWith(`${a} `));
 
+// A tip that names the same model as a title-matching member. null = no confirmation.
+export function confirmRelease(members, tips, rx) {
+  if (!tips?.releases.length) return null;
+  for (const m of members) {
+    const k = modelKey(m.title, rx);
+    const t = k && tips.releases.find((r) => sameKey(k, r.key));
+    if (t) return { nugget_id: t.nugget_id, edition_date: t.edition_date };
+  }
+  return null;
+}
+
 const KEEP = ["source", "outlet", "url", "title", "summary", "tier", "region", "published", "gate", "leadDerived"];
 const slim = (m) => { const o = {}; for (const k of KEEP) if (m[k] !== undefined) o[k] = m[k]; if (m.content) o.content = String(m.content).slice(0, 5000); return o; };
 
-// Fresh global clusters -> release candidates, best first: [{c, key, entry}]
-export function detectReleases(clusters, { rx, rc, date }) {
+// Fresh global clusters (tips: optional tip-feed confirmations, see tips.mjs) -> release candidates, best first: [{c, key, entry}]
+export function detectReleases(clusters, { rx, rc, date, tips = null }) {
   const out = [];
   for (const c of clusters) {
     if (c.region !== "global") continue;
@@ -47,9 +58,10 @@ export function detectReleases(clusters, { rx, rc, date }) {
     if (!q.length) continue;
     const lab = q.some((m) => m.tier === 1 && rc.lab_sources.includes(m.source)); // the lab's own title must match
     const outlets = new Set(q.filter((m) => m.tier <= 2).map((m) => m.outlet));
-    if (!lab && outlets.size < 2) continue;
+    const tip = !lab && outlets.size < 2 ? confirmRelease(q, tips, rx) : null; // one tier<=2 outlet + a tip naming the same model
+    if (!lab && outlets.size < 2 && !tip) continue;
     const key = modelKey(q[0].title, rx);
-    out.push({ c, key, entry: { id: c.id, key, queued: date, topic: c.topic ?? null, score: c.score, breakdown: c.breakdown, actionable: !!c.actionable, members: c.members.filter((m) => m.tier < 3).map(slim) } });
+    out.push({ c, key, entry: { id: c.id, ...(tip ? { tip } : {}), key, queued: date, topic: c.topic ?? null, score: c.score, breakdown: c.breakdown, actionable: !!c.actionable, members: c.members.filter((m) => m.tier < 3).map(slim) } });
   }
   return out.sort((a, b) => rankCmp(a.c, b.c));
 }
