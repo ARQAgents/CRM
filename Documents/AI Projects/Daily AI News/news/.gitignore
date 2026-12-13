@@ -10,3 +10,5 @@ data/*.tmp
 .env
 .env.*
 !.env.example
+data/release-backlog.json
+data/release-backlog.json.*

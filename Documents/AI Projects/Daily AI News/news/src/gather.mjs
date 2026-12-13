@@ -14,6 +14,7 @@ import { readLedger, seenRows } from "./ledger.mjs";
 import { rankCmp } from "./select.mjs";
 import { ExitError, EXIT } from "./exit-codes.mjs";
 import { detectWire } from "./wire.mjs";
+import { compileRelease, detectReleases, entryCluster, planQueue, readBacklog, writeBacklog } from "./releases.mjs";
 
 const H = 3600e3;
 const sha = (s) => createHash("sha1").update(s).digest("hex").slice(0, 10);
@@ -133,7 +134,19 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
   }
 
   const per = sc.shortlist_per_region, want = per + sc.reserves_per_region;
-  const byRegion = (r) => res.clusters.filter((c) => c.region === r);
+  // Model-release slot (episodes of 6): release clusters leave the regular pool; the queue = backlog (oldest first) + today's finds.
+  const rc = cfg.releases;
+  const relOn = rc?.enabled === true && args.n >= 6;
+  let relQueue = [], relIds = new Set();
+  if (relOn) {
+    const rx = compileRelease(rc, sc);
+    const fresh = detectReleases(res.all.filter((c) => c.region === "global"), { rx, rc, date });
+    relIds = new Set(fresh.map((f) => f.c.id));
+    relQueue = planQueue({ backlog: readBacklog(paths.releaseBacklog, log), fresh, ledgerRows, ledgerItems, date, rc, rx, stop, log });
+    if (!args.dryRun) { try { writeBacklog(paths.releaseBacklog, relQueue); } catch (e) { log.warn(`release backlog not saved: ${e.message}`); } }
+    log.info(`releases: ${fresh.length} fresh, queue ${relQueue.length}`);
+  }
+  const byRegion = (r) => res.clusters.filter((c) => c.region === r && !relIds.has(c.id));
   const [g, p] = await Promise.all(["global", "ph"].map((r) => shortlistRegion(byRegion(r), { want, maxFetch: sc.max_fetch_per_region, net, log, domainsOf, allowLdOf })));
 
   const toStory = ({ c, primary, art }) => {
@@ -151,6 +164,19 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
   const shortlist = [], reserves = [];
   for (const side of [g.out, p.out]) side.forEach((x, i) => (i < per ? shortlist : reserves).push(toStory(x)));
 
+  // release pool: the first queue entries whose article text can be fetched (same fetch as any story); the write stage verifies them in order
+  const releasePool = [];
+  const relDropped = [];
+  if (relOn) {
+    let tried = 0;
+    for (const e of relQueue) {
+      if (releasePool.length >= 3 || tried >= rc.max_fetch) break;
+      tried++;
+      const r = await shortlistRegion([entryCluster(e, stop)], { want: 1, maxFetch: 1, net, log, domainsOf, allowLdOf });
+      if (r.out.length) releasePool.push({ ...toStory(r.out[0]), release: true }); else relDropped.push(...r.dropped);
+    }
+  }
+
   const chosen = new Set([...shortlist, ...reserves].map((s) => s.id));
   const noText = new Set([...g.dropped, ...p.dropped].map((d) => d.id));
   const candidates = res.all.sort(rankCmp).map((c) => ({
@@ -161,14 +187,14 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
 
   const text_status = { ok: 0, thin: 0 };
   for (const s of [...shortlist, ...reserves]) text_status[s.text_status]++;
-  const gatherOut = { run_id, date, now: iso(now), window: { hours: Math.round(windowMs / H), backfilled }, shortlist, reserves };
+  const gatherOut = { run_id, date, now: iso(now), window: { hours: Math.round(windowMs / H), backfilled }, shortlist, reserves, ...(relOn ? { release_pool: releasePool } : {}) };
   writeJson(join(paths.outDir, "gather.json"), gatherOut);
   writeJson(join(paths.outDir, "candidates.json"), candidates);
   const summary = {
     items_in_window_or_backfill: items.length, fresh: res.fresh, passed_gate: res.passed, clusters: res.all.length + res.drops.ledger + res.drops.tier3_only, drops: res.drops, gate_drop_samples: res.samples,
     candidates: { global: byRegion("global").length, ph: byRegion("ph").length }, shortlist: shortlist.length, reserves: reserves.length,
     article_fetch: { ...text_status, no_source_text: g.dropped.length + p.dropped.length },
-    leads: leadStats, backfilled, ms: Date.now() - t0,
+    ...(relOn ? { releases: { queue: relQueue.length, pool: releasePool.length, no_source_text: relDropped.length } } : {}), leads: leadStats, backfilled, ms: Date.now() - t0,
   };
   writeJson(join(paths.outDir, "run.log.json"), { ...runLog, gather: summary, warnings: log.warnings });
   return { gather: gatherOut, summary, feeds };
