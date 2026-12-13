@@ -235,8 +235,8 @@
       "Friday",
       "Saturday"
     ],
-    "intro": "Good morning, everyone. This is the ARQAgents Daily AI News for {weekday}, {month} {day}. Here is what moved overnight, around the world and here at home.",
-    "intro_ph_only": "Good morning, everyone. This is the ARQAgents Daily AI News for {weekday}, {month} {day}. Here is what moved overnight here at home.",
+    "intro": "Good morning, everyone, this is the ARQAgents Daily AI News for {weekday}, {month} {day}. Here is what moved overnight, around the world and here at home.",
+    "intro_ph_only": "Good morning, everyone, this is the ARQAgents Daily AI News for {weekday}, {month} {day}. Here is what moved overnight here at home.",
     "bridge": "Now, the news closer to home in the Philippines.",
     "outro": "That is all for today. Found this useful? Follow the ARQAgents page, and share it with a friend who runs a business. See you in the next episode. Thank you, and have a productive day!",
     "caption_hook": "ARQAgents Daily AI News, {month} {day}:",
