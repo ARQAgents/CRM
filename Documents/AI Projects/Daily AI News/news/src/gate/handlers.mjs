@@ -3,6 +3,7 @@ import { parseCb, redPrompt, statusText, HELP } from "./cards.mjs";
 import { setStory, transition } from "./state.mjs";
 import { manilaParts } from "./time.mjs";
 import { windowEnd } from "./autoretry.mjs";
+import { VIDEO_MAX_TRIES } from "./decide.mjs";
 
 // Pure handlers: (day, event, ctx) -> {day, answer, send, logs, effects}. They never touch the network or disk;
 // the gate loop applies the effects (refresh a card, hold, resend, takedown) and writes the logs.
@@ -14,12 +15,13 @@ export const holdLeadMs = (day) => (day?.cut?.preview ? 60e3 : 120e3);
 // Returns the reply to give, or null when the typed approval may go ahead (also when the video never arrives: it then takes the 12-minute path).
 export function redVideoGate(day, now) {
   const r = day?.render;
-  if (r?.failed || (r?.video_failures ?? 0) >= 3) return null; // the video will not arrive: the typed approval works, the post takes the 12-minute path
+  if (r?.failed || (r?.video_failures ?? 0) >= VIDEO_MAX_TRIES) return null; // the render failed, or the gate GAVE UP on the video (8 failed tries or a hopeless error): the typed approval works, the post takes the 12-minute path. While tries are left the video may still arrive: wait for it.
   if (!r || r.dir !== "full") return "The video of the full draft has not started rendering yet (another render may be using the machine). Type the same text again once it has been delivered and played for its length + 15 s.";
   if (r.video) {
     const open = r.video.sent_at + (r.video.min_s ?? 0) * 1000;
     return now < open ? `The video of the full draft was delivered at ${manilaParts(r.video.sent_at).hhmmss} PHT. This approval opens ${Math.ceil((open - now) / 1000)} s from now (its length + 15 s). Open the video, then type the same text again.` : null;
   }
+  if (r.video_failures) return "The video of the full draft has not reached you yet (Telegram upload failed; the gate keeps retrying). Open it when it arrives, then type the same text again.";
   return "The video of the full draft is still rendering. Open it when it arrives, then type the same text again.";
 }
 export const newNonce = () => randomBytes(2).toString("hex");

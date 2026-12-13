@@ -49,14 +49,26 @@ export function createGate(deps) {
   const quiet = async (fn, what) => { try { return await fn(); } catch (e) { try { log({ evt: "error", what, msg: redactErr(e?.message) }); } catch { /* a broken logger must not break the gate */ } return null; } };
   // An alert Telegram could not take is not lost: it is queued on disk (data/alert-queue.json, survives a restart) and redelivered by later ticks with backoff (flushAlerts).
   // The fallback (healthchecks ping) still fires at once. Queue: identical texts once, at most ALERT_QUEUE_MAX (oldest dropped, logged).
-  const alertQPath = join(dataDir, "alert-queue.json"), ALERT_QUEUE_MAX = 20, ALERT_REDELIVER_MIN = [1, 2, 5, 10, 30];
-  const readAlertQ = () => { try { const q = JSON.parse(readFileSync(alertQPath, "utf8")); return Array.isArray(q) ? q : []; } catch { return []; } };
+  const alertQPath = join(dataDir, "alert-queue.json"), ALERT_QUEUE_MAX = 20, ALERT_REDELIVER_MIN = [1, 2, 5, 10, 30], ALERT_MAX_AGE_MS = 48 * 60 * MIN, ALERT_PROBE_PAUSE_MS = 5 * MIN, ALERT_SENDING_MS = 30 * MIN;
+  // Only well-formed entries survive a read ({text: string, next_at: number}); a file that is not JSON is set aside (logged), never silently discarded.
+  const readAlertQ = () => {
+    let raw;
+    try { raw = readFileSync(alertQPath, "utf8"); } catch { return []; }
+    try {
+      const q = JSON.parse(raw);
+      if (!Array.isArray(q)) throw new Error("not an array");
+      return q.filter((e) => e && typeof e.text === "string" && Number.isFinite(e.next_at)).map((e) => ({ text: e.text, next_at: e.next_at, first_at: Number.isFinite(e.first_at) ? e.first_at : e.next_at, tries: Number.isInteger(e.tries) ? e.tries : 0 }));
+    } catch (e) {
+      try { log({ evt: "alert_queue_corrupt", msg: redactErr(e?.message) }); renameSync(alertQPath, `${alertQPath}.corrupt`); } catch { /* a broken logger or disk must not break the gate */ }
+      return [];
+    }
+  };
   const writeAlertQ = (q) => { mkdirSync(dataDir, { recursive: true }); writeFileSync(`${alertQPath}.tmp`, JSON.stringify(q)); renameSync(`${alertQPath}.tmp`, alertQPath); };
   const enqueueAlert = (text) => {
     const q = readAlertQ();
     if (q.some((e) => e.text === text)) return;
     q.push({ text, first_at: clock(), next_at: clock() + ALERT_REDELIVER_MIN[0] * MIN, tries: 0 });
-    while (q.length > ALERT_QUEUE_MAX) log({ evt: "alert_dropped", text: oneLine(q.shift().text, 120) });
+    while (q.length > ALERT_QUEUE_MAX) log({ evt: "alert_dropped", why: "queue full", text: oneLine(q.shift().text, 120) });
     writeAlertQ(q);
   };
   const alert = async (text) => {
@@ -64,15 +76,34 @@ export function createGate(deps) {
     if (r === null) { await quiet(async () => enqueueAlert(text), "alert queue"); if (alertFallback) await quiet(async () => alertFallback(text), "alert fallback"); }
     return r;
   };
-  // One probe per tick: while Telegram is down only the first due alert is tried (each try can itself take a while); the rest wait for it.
-  const flushAlerts = () => quiet(async () => {
-    for (const e of readAlertQ().filter((x) => x.next_at <= clock())) {
-      const ok = await quiet(() => say(`ALERT: (delayed, first raised ${manilaParts(e.first_at).hhmm} PHT) ${shortWinPaths(e.text)}`), "alert redelivery");
-      const q = readAlertQ(), i = q.findIndex((x) => x.text === e.text && x.first_at === e.first_at);
-      if (i >= 0) { if (ok) q.splice(i, 1); else { q[i].tries++; q[i].next_at = clock() + ALERT_REDELIVER_MIN[Math.min(q[i].tries, ALERT_REDELIVER_MIN.length - 1)] * MIN; } writeAlertQ(q); }
-      if (!ok) break;
-    }
-  }, "alert queue flush");
+  // "05:46" when it was first raised today, "Dec 12 05:46" when on another PHT day
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const raisedAt = (ms) => { const p = manilaParts(ms); return p.date === manilaDate(clock()) ? p.hhmm : `${MONTHS[Number(p.date.slice(5, 7)) - 1]} ${Number(p.date.slice(8))} ${p.hhmm}`; };
+  const dropAlert = (e, why) => { writeAlertQ(readAlertQ().filter((x) => !(x.text === e.text && x.first_at === e.first_at))); log({ evt: why === "delivered" ? "alert_redelivered" : "alert_dropped", why, text: oneLine(e.text, 120) }); };
+  const setAlert = (e, patch) => { const q = readAlertQ(), i = q.findIndex((x) => x.text === e.text && x.first_at === e.first_at); if (i >= 0) { Object.assign(q[i], patch); writeAlertQ(q); } };
+  // Redelivery of queued alerts runs in the BACKGROUND (never inside the queue: a dead Telegram must not hold up /hold or a publish step), one flush at a time,
+  // ONE probe per flush with a single send attempt, and no probe for 5 min after a failed one. The intent is saved before the send (next_at +30 min): if the
+  // bookkeeping after a delivered send fails, the entry is not re-sent every tick.
+  let flushing = false, probeFailedAt = -Infinity;
+  const flushAlerts = () => {
+    if (flushing || clock() - probeFailedAt < ALERT_PROBE_PAUSE_MS) return;
+    flushing = true;
+    inBackground((async () => {
+      try {
+        for (const e of readAlertQ().filter((x) => x.next_at <= clock())) {
+          if (clock() - e.first_at > ALERT_MAX_AGE_MS) { dropAlert(e, "older than 48 h"); continue; }
+          setAlert(e, { next_at: clock() + ALERT_SENDING_MS });
+          let err = null;
+          try { await tg.send(chatId, `ALERT: (delayed, first raised ${raisedAt(e.first_at)} PHT) ${shortWinPaths(e.text)}`, { tries: 1 }); } catch (x) { err = x ?? new Error("send failed"); }
+          if (!err) { dropAlert(e, "delivered"); continue; }
+          if (err.code >= 400 && err.code < 500 && err.code !== 429) { dropAlert(e, `Telegram refused it (${err.code})`); continue; } // bot blocked, chat not found: it will never go through
+          probeFailedAt = clock();
+          setAlert(e, { tries: e.tries + 1, next_at: clock() + ALERT_REDELIVER_MIN[Math.min(e.tries + 1, ALERT_REDELIVER_MIN.length - 1)] * MIN });
+          break;
+        }
+      } finally { flushing = false; }
+    })(), "alert redelivery");
+  };
   const notify = (day, prev) => { if (onPhase) Promise.resolve().then(() => onPhase(day, prev)).catch((e) => log({ evt: "error", what: "onPhase", msg: redactErr(e?.message) })); };
   // Where the render in day.render lives: "full" = the preview of the whole draft (also after it was moved under the cut: from_full), "cut" = the render of the cut.
   const renderDir = (day) => (day.render?.dir === "full" || day.render?.from_full ? P.full(day.date) : P.cut(day.date));
@@ -153,7 +184,7 @@ export function createGate(deps) {
   // ---------- the tick ----------
   const tick = async () => {
     await queue(async () => {
-      await flushAlerts();
+      flushAlerts();
       const today = manilaDate(clock());
       for (const date of [addDays(today, -1), today]) { await advance(date); await summarize(date); }
     });
@@ -440,6 +471,8 @@ export function createGate(deps) {
     return q;
   };
 
+  // An error that will never get better by waiting (Telegram 4xx other than 429, file over 50 MB, the file changed on disk): no retries, one alert.
+  const hopeless = (e) => e?.fatal || /over the 50 MB/.test(e?.message ?? "") || (e?.code >= 400 && e?.code < 500 && e?.code !== 429);
   // The finished preview goes to the founder as a video, after the cards (which are already out by then). One attempt at a time; after a failure decide waits videoRetryMs(n) (2, 5, 10, 20, 30, 30... min) before the next, VIDEO_MAX_TRIES in all.
   function sendVideo(day) {
     const r = day.render, file = mp4Of(day), key = day.date;
@@ -459,12 +492,13 @@ export function createGate(deps) {
     const d = loadDay(P.day(date)), r = d?.render;
     if (!d || d.corrupt || r?.dir !== "full" || r.mp4_sha !== sha || r.video) { log({ evt: "video_result_ignored", date }); return; } // the day moved on while it uploaded
     if (err) {
-      const n = (r.video_failures ?? 0) + 1, next = clock() + videoRetryMs(n);
+      const dead = hopeless(err), n = dead ? VIDEO_MAX_TRIES : (r.video_failures ?? 0) + 1, next = clock() + videoRetryMs(n); // giving up = video_failures at the cap (that is what opens the typed red approval)
       save({ ...d, render: { ...r, video_failures: n, video_next_at: next } });
       log({ evt: "video_send_failed", date, n, msg: redactErr(err.message) });
       if (d.phase !== "AWAITING_APPROVAL") return; // the day moved on: nothing more to tell
       // one alert at the 3rd failure and one at the give-up, never one per attempt
-      if (n === 3) await alert(`the video of the full draft could not be sent ${n} times (${redactErr(err.message)}). Still retrying: next try at ${clockText(next)} PHT. Meanwhile decide on the cards without it; if it never arrives the post goes out ${cfg.publish.lead_min} minutes after the upload, with /hold.`);
+      if (dead) await alert(`the video of the full draft cannot be sent and will not be retried (${redactErr(err.message)}). Decide on the cards without it; the post then goes out ${cfg.publish.lead_min} minutes after the upload, with /hold.`);
+      else if (n === 3) await alert(`the video of the full draft could not be sent ${n} times (${redactErr(err.message)}). Still retrying: next try at ${clockText(next)} PHT. Meanwhile decide on the cards (a red story can only be typed-approved once the video has arrived or the gate gives up); if it never arrives the post goes out ${cfg.publish.lead_min} minutes after the upload, with /hold.`);
       else if (n >= VIDEO_MAX_TRIES) await alert(`gave up sending the video of the full draft after ${n} tries (${redactErr(err.message)}). Decide on the cards without it; the post then goes out ${cfg.publish.lead_min} minutes after the upload, with /hold.`);
       return;
     }
@@ -481,7 +515,7 @@ export function createGate(deps) {
     uploading.add(key);
     inBackground((async () => {
       let m = null, err = null;
-      try { if (sha256(readFileSync(file)) !== sha) throw new Error("the video of the cut changed on disk"); m = await tg.sendVideo(chatId, file, { caption: `The video that will post.${note ? ` (${note})` : ""}` }); } catch (e) { err = e; }
+      try { if (sha256(readFileSync(file)) !== sha) throw Object.assign(new Error("the video of the cut changed on disk"), { fatal: true }); m = await tg.sendVideo(chatId, file, { caption: `The video that will post.${note ? ` (${note})` : ""}` }); } catch (e) { err = e; }
       try { await queue(() => applyCutVideo(day.date, sha, m, err)); } finally { uploading.delete(key); }
     })(), "sending the video of the cut");
     return false;
@@ -490,11 +524,12 @@ export function createGate(deps) {
     const d = loadDay(P.day(date)), c = d?.cut;
     if (!d || d.corrupt || !c || c.video || d.render?.mp4_sha !== sha) { log({ evt: "cut_video_result_ignored", date }); return; }
     if (!err) { save({ ...d, cut: { ...c, video: { msg_id: m.last, sent_at: clock() } } }); return; }
-    const n = (c.video_failures ?? 0) + 1, next = clock() + videoRetryMs(n);
+    const dead = hopeless(err), n = dead ? VIDEO_MAX_TRIES : (c.video_failures ?? 0) + 1, next = clock() + videoRetryMs(n);
     save({ ...d, cut: { ...c, video_failures: n, video_next_at: next } });
     log({ evt: "video_send_failed", date, what: "cut", n, msg: redactErr(err.message) });
     if (!["RENDERED", "SCHEDULED"].includes(d.phase)) return;
-    if (n === 3) await alert(`the video of the cut for ${date} could not be sent ${n} times (${redactErr(err.message)}). Still retrying: next try at ${clockText(next)} PHT. The post is not affected.`);
+    if (dead) await alert(`the video of the cut for ${date} cannot be sent and will not be retried (${redactErr(err.message)}). The post is not affected.`);
+    else if (n === 3) await alert(`the video of the cut for ${date} could not be sent ${n} times (${redactErr(err.message)}). Still retrying: next try at ${clockText(next)} PHT. The post is not affected.`);
     else if (n >= VIDEO_MAX_TRIES) await alert(`gave up sending the video of the cut for ${date} after ${n} tries (${redactErr(err.message)}). The post is not affected.`);
   }
 

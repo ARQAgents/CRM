@@ -199,13 +199,17 @@ test("14: the typed APPROVE RED waits for the video (still rendering / delivered
     assert.equal(w2.day().stories[0].status, "APPROVED");
   } finally { await w2.close(); }
   const w3 = await world({ leadMin: 12, specs: red });
-  try { // three failed uploads: the founder is told, the typed approval is open
-    await toAwaiting(w3); w3.fk.failVideo = 3; w3.finishRender(0);
+  try { // failed uploads: the typed approval stays closed while tries are left (the video may still arrive) and opens once the gate GIVES UP (8 tries)
+    await toAwaiting(w3); w3.fk.failVideo = 99; w3.finishRender(0);
     for (const t of ["05:04", "05:06", "05:11"]) await tickAt(w3, t); // spaced tries: 2 min, then 5 min after the previous failure
     assert.equal(w3.day().render.video_failures, 3); assert.ok(w3.sent().some((t) => t.startsWith("ALERT: the video of the full draft could not be sent 3 times")));
     await w3.decide(w3.make(), 0, "rq"); await w3.text(w3.make(), `APPROVE RED ${w3.day().stories[0].sid6}`);
+    assert.equal(w3.day().stories[0].status, "RED_CONFIRM_WAIT"); assert.match(w3.sent().at(-1), /has not reached you yet/);
+    for (const t of ["05:21", "05:41", "06:11", "06:41", "07:11"]) await tickAt(w3, t);
+    assert.equal(w3.day().render.video_failures, 8);
+    await w3.decide(w3.make(), 0, "rq"); await w3.text(w3.make(), `APPROVE RED ${w3.day().stories[0].sid6}`); // (the first wait lapsed meanwhile)
     assert.equal(w3.day().stories[0].status, "APPROVED");
-    await decideAll(w3, [null, "a", "a", "a"], "05:20");
+    await decideAll(w3, [null, "a", "a", "a"], "07:20");
     assert.equal(w3.day().cut.preview, false); assert.match(events(w3, "cut_auto")[0].reason, /no video delivered.*lead 12 min$/);
   } finally { await w3.close(); }
 });
