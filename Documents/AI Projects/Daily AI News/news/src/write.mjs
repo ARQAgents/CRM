@@ -97,13 +97,13 @@ export function sourcesText({ date, items }) {
   return `${out.join("\n")}`;
 }
 
-export async function writeStage({ cfg, args, log, paths, llm }) {
+export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, minStories = 3 }) {
   const t0 = Date.now();
   const g = JSON.parse(readFileSync(join(paths.outDir, "gather.json"), "utf8"));
   const date = g.date;
   llm.beginRun?.(g.run_id);
   const haiku = llm.kind === "anthropic";
-  const story = haiku ? processStoryHaiku : processStory;
+  const story = storyFn ?? (haiku ? processStoryHaiku : processStory);
   // a failed re-run must not leave the previous attempt's episode looking current
   const cleanStale = () => {
     if (!args.force || args.dryRun) return;
@@ -188,10 +188,10 @@ export async function writeStage({ cfg, args, log, paths, llm }) {
     writeJson(p, { ...cur, write: { ...writeLog, ...extra }, warnings: [...(cur.warnings ?? []), ...log.warnings.filter((w) => !(cur.warnings ?? []).includes(w))] });
   };
 
-  if (stories.length < 3) {
+  if (stories.length < minStories) {
     cleanStale();
     mergeRunLog({ result: "too_few_stories" });
-    throw new ExitError(EXIT.TOO_FEW_STORIES, `only ${stories.length} verified stories (need 3); no episode written`);
+    throw new ExitError(EXIT.TOO_FEW_STORIES, `only ${stories.length} verified stories (need ${minStories}); no episode written`);
   }
 
   let assembled;
