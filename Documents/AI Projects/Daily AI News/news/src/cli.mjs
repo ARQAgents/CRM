@@ -4,6 +4,7 @@ import { ExitError, EXIT } from "./exit-codes.mjs";
 import { loadConfig, ROOT } from "./config.mjs";
 import { createLog } from "./log.mjs";
 import { gather } from "./gather.mjs";
+import { readDraftConfig, tryDraft } from "./draft-import.mjs";
 import { writeStage, guardRerun } from "./write.mjs";
 import { createClient } from "./llm/ollama.mjs";
 import { createAnthropicClient } from "./llm/anthropic.mjs";
@@ -81,6 +82,16 @@ export async function main(argv, { env = process.env, net = realNet, quiet = fal
         await llm.preflight(); // exit 4 before any work
         log.info(`LLM ready: ${cfg.llm.model} @ ${cfg.llm.host}`);
       }
+    }
+    const draftCfg = cmd === "run" && llm?.kind === "anthropic" ? readDraftConfig(dataDir, log) : null;
+    if (draftCfg) {
+      const r = await tryDraft({ cfg, args, log, paths, llm, net: netImpl, draftCfg });
+      if (r.used) {
+        log.info(`episode (from draft): ${r.episode.stories.length} stories, ${r.meta.words.total} words -> ${paths.outDir}`);
+        log.info(spend.format());
+        return EXIT.OK;
+      }
+      log.warn(`draft not used (${r.reason}); running the normal pipeline`);
     }
     if (cmd !== "write") {
       const r = await gather({ cfg, args, net: netImpl, log, paths, fixturesDir });
