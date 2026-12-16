@@ -145,3 +145,14 @@ P2: Haiku fact-check, followup detection, Google News fallback.
 - Learning/ML ranking; weights stay hand-tuned in config until we have post data.
 - Local LLM as primary: superseded. Haiku is the primary writer + checker (approved after test); qwen stays as the offline fallback. Testing spend is capped at PHP 50 total.
 - Data privacy: feeds and public articles only; no personal data is collected. Stories can name public figures, so the Legal controls section applies (dara review Dec 2026: allegation gate, no private individuals, attribution, evidence archive, human gate before publish).
+
+## Outside draft import (optional)
+
+Enabled only when `<data-dir>/draft-source.json` exists (`dir`: absolute local path, no UNC; `max_age_hours`: capped at 48; `min_stories` 3-6). A draft file `arq-draft-<date>.json` replaces only Haiku's first writing call; the draft is untrusted input and every other gate runs unchanged.
+
+- Each draft URL must be on a tier 1-2, non-lead source's own domains. The article and page fetches honour robots.txt and stay on one host; the stored URL is the cleaned final URL and is re-checked against the source domains. Title and date come from the page, the page must pass the source's topic gate, and duplicate articles (canonical URL) are used once.
+- Freshness: `generated_at` and the file's modified time must both be within `max_age_hours`.
+- `release: true` counts only for a global story whose page title passes the `config/releases.json` release pattern.
+- RSS cross-check: if the draft URL matches an item of the source's own feed, that item's summary is the independent channel. If it does NOT match, the cross-check is NOT independent (it reads the article page's own description); such stories carry `draft_note` in `episode.meta.json` and a DRAFT NOTE line on the approval card for the human gate.
+- Fixed lines: no band rewrite runs in draft mode (a short episode fails the length floor instead).
+- Fallback: any problem before the first Haiku call (draft problems, too few usable stories) removes the partial outputs and runs the normal pipeline. Once any Haiku call was made, or an episode/ledger row was written, the error is raised instead (no double spend, no half-written state).

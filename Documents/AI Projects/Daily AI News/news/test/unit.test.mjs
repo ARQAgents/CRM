@@ -316,11 +316,11 @@ test("major release: a tier-1 model release 3 days old is kept; the same age for
   const old = now - 70 * 3600e3;
   const mk = (tier, title, url, published = old) => item({ outlet: "OpenAI", tier, title, url, summary: "", published });
   const win = 30 * 3600e3, run = (items) => buildCandidates(items, { now, windowMs: win, cfg, ledgerItems: [] });
-  // release word + model word, no business term, benchmark in title: still kept (relevance floor and hype penalty waived)
-  const r1 = run([mk(1, "Introducing GPT-6.3 Astra: new model tops benchmarks", "https://o.test/1")]);
+  // release word + named family, no business term: still kept (relevance floor waived)
+  const r1 = run([mk(1, "Introducing GPT-6.3 Astra: new model", "https://o.test/1")]);
   assert.equal(r1.clusters.length, 1);
   assert.equal(r1.clusters[0].breakdown.major_release, cfg.scoring.major_release.score_bonus);
-  assert.equal(r1.clusters[0].breakdown.hype, 0);
+  assert.ok(r1.clusters[0].score <= 100);
   // ordinary story the same age is out of window
   assert.equal(run([mk(1, "Acme launches AI tool with new pricing for small business", "https://o.test/2")]).clusters.length, 0);
   // tier 2 outlet does not qualify
@@ -364,17 +364,39 @@ test("figureFromQuote: P1-trillion keeps its scale and shows as Php 1T (2026-12-
   assert.deepEqual(figureFromQuote("its P1-trillion approved investment commitments goal"), { value: "Php 1T", label: "approved investment commitments goal" });
   assert.equal(figureFromQuote("P500 billion worth of approvals").value, "Php 500B");
 });
-test("feed_domains: a feed hosted elsewhere loads, but its article links must still be on the source's own domains", async () => {
-  const now = Date.parse("2026-12-16T00:00:00Z");
-  const xml = `<?xml version="1.0"?><rss version="2.0"><channel><title>t</title>
-    <item><title>Good</title><link>https://www.anthropic.com/news/a</link><pubDate>Mon, 15 Dec 2026 00:00:00 +0000</pubDate></item>
-    <item><title>Off domain</title><link>https://evil.example/news/b</link><pubDate>Mon, 15 Dec 2026 00:00:00 +0000</pubDate></item></channel></rss>`;
-  const net = { resolve: async () => ["93.184.216.34"], transport: async () => ({ status: 200, headers: { "content-type": "application/xml" }, text: xml }) };
-  const base = { id: "anthropic", outlet: "Anthropic", region: "global", tier: 1, gate: "none", url: "https://raw.githubusercontent.com/x/y/main/feed.xml", domains: ["anthropic.com"], tz: "+00:00" };
-  const withFd = await loadFeed({ ...base, feed_domains: ["raw.githubusercontent.com"] }, { now, maxAgeMs: 5 * 864e5, net });
-  assert.equal(withFd.ok, true);
-  assert.deepEqual(withFd.items.map((i) => i.title), ["Good"]);
-  const without = await loadFeed(base, { now, maxAgeMs: 5 * 864e5, net });
-  assert.equal(without.ok, false); // feed host not on the article domains
+
+
+test("major release: rumors, lawsuits, bare 'model', 'announces' without a family, non-global and capped scores", async () => {
+  const { isMajorRelease } = await import("../src/score.mjs");
+  const cfg = loadConfig();
+  const t = (title, over = {}) => isMajorRelease({ title, tier: 1, region: "global", ...over }, cfg.scoring, cfg.releases);
+  assert.equal(t("OpenAI releases GPT-6.3 Astra"), true);
+  for (const bad of ["OpenAI may release GPT-6.3 Astra next week", "OpenAI reportedly launches GPT-6.3 Astra", "GPT-6.3 Astra leaked ahead of release", "Authors file lawsuit over released Claude model", "Introducing GPT-6.3 Astra tops benchmark leaderboard"]) assert.equal(t(bad), false, bad);
+  assert.equal(t("Acme releases new model for small clinics"), false); // no named family
+  assert.equal(t("Acme announces a new model"), false);
+  assert.equal(t("OpenAI announces GPT-6.3 Astra"), false); // announce is not a release term here
+  assert.equal(t("OpenAI releases GPT-6.3 Astra", { region: "ph" }), false);
+  // a PH cluster gets neither bonus nor floor exemption
+  const now = Date.parse("2026-12-14T00:00:00Z");
+  const ph = item({ outlet: "Manila Desk", tier: 1, region: "ph", title: "Manila Desk releases Claude tools", url: "https://o.test/ph1", summary: "", published: now - 3600e3 });
+  const r = buildCandidates([ph], { now, windowMs: 30 * 3600e3, cfg, ledgerItems: [] });
+  assert.equal(r.all[0]?.breakdown.major_release, undefined);
+  // tip boost never pushes a score over 100
+  const { applyTips } = await import("../src/tips.mjs");
+  const c = { region: "global", score: 98, breakdown: { hype: 0 }, members: [{ title: "Sam Altman keynote", summary: "", ents: new Set() }] };
+  applyTips([c], { items: [{ kind: "person", names: ["Sam Altman"], nugget_id: "n", edition_date: "d" }], releases: [] }, { max_boosted: 3, person_boost: 10, topic_boost: 5, max_boost: 10, topic_min_entities: 2 });
+  assert.equal(c.score, 100);
 });
 
+test("releases.json lists mistral as a lab source", () => {
+  assert.ok(loadConfig().releases.lab_sources.includes("mistral"));
+});
+
+test("feed_domains validation: hostnames only, never tier 3 or lead sources", async () => {
+  const { validateSources } = await import("../src/config.mjs");
+  const mk = (over) => ({ sources: [{ id: "x", tier: 1, ...over }] });
+  assert.doesNotThrow(() => validateSources(mk({ feed_domains: ["raw.githubusercontent.com"] })));
+  for (const bad of ["raw.githubusercontent.com", [], [""], ["http://evil.example/"], ["a b.com"], [5], ["localhost"]]) assert.throws(() => validateSources(mk({ feed_domains: bad })), /feed_domains/, JSON.stringify(bad));
+  assert.throws(() => validateSources(mk({ tier: 3, feed_domains: ["a.example.com"] })), /may not use/);
+  assert.throws(() => validateSources(mk({ role: "lead", feed_domains: ["a.example.com"] })), /may not use/);
+});

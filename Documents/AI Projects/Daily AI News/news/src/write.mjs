@@ -97,7 +97,7 @@ export function sourcesText({ date, items }) {
   return `${out.join("\n")}`;
 }
 
-export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, minStories = 3 }) {
+export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, minStories = 3, rewriteShort = true }) {
   const t0 = Date.now();
   const g = JSON.parse(readFileSync(join(paths.outDir, "gather.json"), "utf8"));
   const date = g.date;
@@ -165,7 +165,7 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
     // Drops left fewer stories than planned and no reserve could replace them: the survivors were written for a longer
     // episode, so the total would fall under the 400-word floor. Rewrite them once, targeted at the real count.
     const have = sel.picks.length + (rel ? 1 : 0);
-    if (haiku && have >= 3 && have < args.n) {
+    if (haiku && rewriteShort && have >= 3 && have < args.n) {
       bandTarget = targetFor(have);
       log.warn(`only ${have} of ${args.n} stories survived; rewriting them for ${bandTarget} words each to keep the episode length`);
       for (const [id, r] of [...results]) if (r.ok) results.delete(id);
@@ -214,7 +214,7 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
       return {
         id: s.id, region: s.region, ...(s.release ? { release: true } : {}), outlet: c.primary.outlet, url: c.primary.url, source_urls: c.members.map((m) => m.url),
         single_source: c.single_source === true, text_via: c.primary.via,
-        claims: s.claims.map((q) => ({ quote: q, visible: visible.includes(looseNorm(q)) })),
+        ...(s.draft_note ? { draft_note: s.draft_note } : {}), claims: s.claims.map((q) => ({ quote: q, visible: visible.includes(looseNorm(q)) })),
         regenerated: s.regenerated, ...(s.review ? { review: s.review } : {}), text_status: c.text_status, ledger_id: s.id,
         // legal evidence for the approval gate (Haiku path)
         ...(s.lines ? { lines: s.lines, named: s.named, copy_overlap: s.copy_overlap, wire: s.review?.wire ?? null, wire_evidence: s.wire_evidence, allegation: s.allegation === true, red: s.red === true, ...(s.review_flag ? { review_flag: s.review_flag } : {}), ...(s.allegation_detail ? { allegation_detail: s.allegation_detail } : {}), source_archive: `sources/${s.id}.json` } : {}),

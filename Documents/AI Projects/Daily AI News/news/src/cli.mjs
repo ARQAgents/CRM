@@ -85,7 +85,7 @@ export async function main(argv, { env = process.env, net = realNet, quiet = fal
     }
     const draftCfg = cmd === "run" && llm?.kind === "anthropic" ? readDraftConfig(dataDir, log) : null;
     if (draftCfg) {
-      const r = await tryDraft({ cfg, args, log, paths, llm, net: netImpl, draftCfg });
+      const r = await tryDraft({ cfg, args, log, paths, llm, net: netImpl, draftCfg, fixturesDir });
       if (r.used) {
         log.info(`episode (from draft): ${r.episode.stories.length} stories, ${r.meta.words.total} words -> ${paths.outDir}`);
         log.info(spend.format());

@@ -1,4 +1,4 @@
-import { norm } from "./text.mjs";
+import { norm, stripOutlet } from "./text.mjs";
 
 const reCache = new Map();
 // Term -> regex on normalized text. Trailing "*" = prefix match.
@@ -13,12 +13,17 @@ function termRe(term) {
 }
 export const hits = (normText, terms) => terms.filter((t) => termRe(t).test(normText));
 
-// Big model release from a top-tier AI source: tier <= max_tier, global, title has a release word and a model word.
-export function isMajorRelease(item, scoring) {
+const famCache = new WeakMap();
+// Big model release from a top-tier AI source: tier <= max_tier, global, title (outlet suffix stripped) has a release word and a
+// named model family (config/releases.json families, so the slot detector and this one agree), and no hype/rumor/lawsuit pattern.
+export function isMajorRelease(item, scoring, releases) {
   const mr = scoring.major_release;
-  if (!mr?.enabled || item.region !== "global" || item.tier > mr.max_tier) return false;
-  const t = norm(item.title);
-  return hits(t, mr.release_terms).length > 0 && hits(t, mr.model_terms).length > 0;
+  if (!mr?.enabled || !releases?.families || item.region !== "global" || item.tier > mr.max_tier) return false;
+  const title = stripOutlet(String(item.title ?? ""));
+  if (scoring.hype_terms.some((p) => new RegExp(p, "i").test(norm(title)))) return false;
+  let fams = famCache.get(releases);
+  if (!fams) famCache.set(releases, fams = releases.families.map((f) => new RegExp(f))); // case-sensitive, as in the release slot
+  return hits(norm(title), mr.release_terms).length > 0 && fams.some((r) => r.test(title));
 }
 
 // Item-level relevance gate. gate: none | ai | ph.
