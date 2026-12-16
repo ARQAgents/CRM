@@ -2,15 +2,20 @@
 // Enabled ONLY when <data-dir>/draft-source.json exists. The draft is untrusted input: Haiku's writing call is replaced by the
 // draft's lines, and every other gate (article fetch, code verifier, fact-check, copy, allegation, ledger) runs as usual.
 // Any problem returns {used:false, reason} and the normal Haiku pipeline runs instead.
-import { readFileSync, existsSync, statSync, mkdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, existsSync, statSync, mkdirSync, rmSync, readdirSync } from "node:fs";
+import { join, isAbsolute } from "node:path";
 import { randomBytes } from "node:crypto";
 import { fetchArticle, makeWindow, MIN_USABLE_CHARS } from "./article.mjs";
 import { articleMeta } from "./pages.mjs";
 import { checkUrl, fetchLimited, hostMatches } from "./net.mjs";
+import { makeRobots } from "./robots.mjs";
+import { loadSource } from "./pages.mjs";
+import { canonicalize, cleanUrl } from "./url.mjs";
+import { passesGate } from "./score.mjs";
+import { compileRelease, matchTitle } from "./releases.mjs";
 import { enrich, ledgerItem, matchesLedger, titleNorm } from "./cluster.mjs";
 import { readLedger, seenRows } from "./ledger.mjs";
-import { sanitize, norm } from "./text.mjs";
+import { sanitize, norm, entities, stripOutlet } from "./text.mjs";
 import { detectWire } from "./wire.mjs";
 import { splitSentences } from "./llm/haiku-prompts.mjs";
 import { processStoryHaiku } from "./haiku.mjs";
@@ -20,6 +25,7 @@ import { ExitError, EXIT } from "./exit-codes.mjs";
 
 const MAX_BYTES = 200_000;
 const H = 3600e3;
+const MAX_AGE_CAP_HOURS = 48;
 
 export function readDraftConfig(dataDir, log) {
   const p = join(dataDir, "draft-source.json");
@@ -27,7 +33,8 @@ export function readDraftConfig(dataDir, log) {
   try {
     const c = JSON.parse(readFileSync(p, "utf8").replace(/^﻿/, ""));
     if (typeof c.dir !== "string" || !c.dir) throw new Error('"dir" is missing');
-    return { dir: c.dir, maxAgeHours: Number(c.max_age_hours) > 0 ? Number(c.max_age_hours) : 8, minStories: Number.isInteger(c.min_stories) ? Math.min(6, Math.max(3, c.min_stories)) : 5 };
+    if (!isAbsolute(c.dir) || /^[\\/]{2}/.test(c.dir)) throw new Error('"dir" must be a local absolute path (no relative or UNC path)');
+    return { dir: c.dir, maxAgeHours: Number(c.max_age_hours) > 0 ? Math.min(MAX_AGE_CAP_HOURS, Number(c.max_age_hours)) : 8, minStories: Number.isInteger(c.min_stories) ? Math.min(6, Math.max(3, c.min_stories)) : 5 };
   } catch (e) { log.warn(`draft-source.json ignored: ${e.message}`); return null; }
 }
 
@@ -37,12 +44,15 @@ const str = (v, max) => (typeof v === "string" && v.trim() && v.length <= max ? 
 export function loadDraft({ dir, date, now, maxAgeHours }) {
   const file = join(dir, `arq-draft-${date}.json`);
   if (!existsSync(file)) throw new Error(`no draft file for ${date}`);
-  if (statSync(file).size > MAX_BYTES) throw new Error("draft file is too large");
+  const st = statSync(file);
+  if (st.size > MAX_BYTES) throw new Error("draft file is too large");
+  const maxMs = Math.min(maxAgeHours, MAX_AGE_CAP_HOURS) * H;
+  if (now - st.mtimeMs > maxMs) throw new Error("draft file is stale (file time)");
   let d;
   try { d = JSON.parse(readFileSync(file, "utf8").replace(/^﻿/, "")); } catch { throw new Error("draft is not valid JSON"); }
   if (d?.date !== date) throw new Error(`draft is dated ${String(d?.date).slice(0, 20)}, not ${date}`);
   const made = Date.parse(d.generated_at);
-  if (Number.isNaN(made) || now - made > maxAgeHours * H || made - now > H) throw new Error("draft is stale or has no valid generated_at");
+  if (Number.isNaN(made) || now - made > maxMs || made - now > H) throw new Error("draft is stale or has no valid generated_at");
   if (!Array.isArray(d.stories)) throw new Error("draft has no stories");
   const stories = d.stories.slice(0, 10).map((s) => ({
     url: str(s?.url, 500), tag: str(s?.tag, 40), headline: str(s?.headline, 200), script: str(s?.script, 900), why: str(s?.why, 200), release: s?.release === true,
@@ -62,30 +72,41 @@ export function citeFor(line, ss, k = 2) {
 // Same split as the source sentences, but a short sentence is never thrown away.
 const draftSentences = (s) => s.replace(/\s+/g, " ").split(/(?<=[.!?]["”’)]?)\s+(?=["“‘(]?[A-Z0-9])/).map((x) => x.trim()).filter(Boolean);
 
-async function toCandidate(s, i, { cfg, net, date, now, ledgerItems }) {
-  const sources = cfg.sources.sources.filter((x) => x.enabled && x.role !== "lead" && !["hn", "techmeme"].includes(x.id));
+async function toCandidate(s, i, { cfg, net, now, ledgerItems, robots, rx, feedItemsOf }) {
+  const sources = cfg.sources.sources.filter((x) => x.enabled && x.tier < 3 && x.role !== "lead" && !["hn", "techmeme"].includes(x.id));
   let host;
   try { host = checkUrl(s.url).hostname.toLowerCase(); } catch { throw new Error("bad url"); }
   const src = sources.find((x) => hostMatches(host, x.domains ?? []));
   if (!src) throw new Error(`outlet not in sources.json (${host})`);
-  const art = await fetchArticle(s.url, { net, domains: src.domains, allowLd: src.allow_ld_body === true });
+  const allow = (u) => robots.allowed(u, src.domains);
+  const art = await fetchArticle(s.url, { net, domains: src.domains, allowLd: src.allow_ld_body === true, allow, sameHost: true });
   if (!(art.status === "ok" || (art.status === "thin" && art.text.length >= MIN_USABLE_CHARS))) throw new Error(`article not readable (${art.reason ?? art.status})`);
-  // title and date come from the page itself, never from the draft
-  const page = await fetchLimited(s.url, { net, domains: src.domains, kind: "article", retries: 1 });
+  // title and date come from the page itself, never from the draft; the stored URL is where the page really lives
+  const page = await fetchLimited(s.url, { net, domains: src.domains, kind: "article", retries: 1, sameHost: true, allow });
+  const finalHost = checkUrl(page.url).hostname.toLowerCase();
+  if (!hostMatches(finalHost, src.domains)) throw new Error(`redirected outside the source's domains (${finalHost})`);
+  const url = cleanUrl(page.url);
   const meta = articleMeta(page.text, src.tz);
   if (!meta.title) throw new Error("page has no title");
   if (Number.isNaN(meta.published)) throw new Error("page has no publish date");
   if (now - meta.published > cfg.scoring.backfill_days * 24 * H) throw new Error("article is too old");
-  const it = enrich({ source: src.id, outlet: src.outlet, url: s.url, title: meta.title, summary: meta.summary, published: meta.published, tier: src.tier, region: src.region }, new Set(cfg.stoplist.stop));
+  // the independent RSS channel: this URL's own feed item, when the source's feed carries it
+  const canons = new Set([canonicalize(s.url), canonicalize(url)]);
+  const fi = (await feedItemsOf(src)).find((x) => canons.has(canonicalize(x.url)));
+  const summary = fi ? fi.summary : meta.summary;
+  const stop = new Set(cfg.stoplist.stop);
+  const it = enrich({ source: src.id, outlet: src.outlet, url, title: meta.title, summary, published: meta.published, tier: src.tier, region: src.region, gate: src.gate }, stop);
+  const g = passesGate(it, cfg.topics);
+  if (!g.ok) throw new Error(`off topic (${g.reason})`);
   if (matchesLedger(it, ledgerItems)) throw new Error("already covered in an earlier episode");
-  const primary = { outlet: src.outlet, url: s.url, title: meta.title, summary: meta.summary.slice(0, 600), tier: src.tier, published: new Date(meta.published).toISOString(), via: art.via ?? null };
-  const cand = {
-    id: `d${i}-${randomBytes(4).toString("hex")}`, region: src.region, score: 100 - i, actionable: true, tier: src.tier, newest: meta.published, topic: null, single_source: true,
-    primary, fetched_at: new Date().toISOString(), members: [{ ...primary, wire: detectWire(meta.summary, src.outlet) }], text_status: art.status, window_text: makeWindow(art.text),
+  const primary = { outlet: src.outlet, url, title: meta.title, summary: summary.slice(0, 600), tier: src.tier, published: new Date(meta.published).toISOString(), via: art.via ?? null };
+  return {
+    id: `d${i}-${randomBytes(4).toString("hex")}`, region: src.region, score: 100 - i, actionable: true, tier: src.tier, newest: meta.published, topic: [...entities(stripOutlet(meta.title), stop)][0] ?? null, single_source: true,
+    primary, fetched_at: new Date().toISOString(), members: [{ ...primary, wire: detectWire(summary, src.outlet) }], text_status: art.status, window_text: makeWindow(art.text),
     ledger: { canonical_urls: [it.canon].filter(Boolean), title_norm: titleNorm(meta.title), entities: [...it.ents].slice(0, 30), numbers: [...it.nums].slice(0, 20), outlets: [src.outlet] },
-    ...(s.release && src.region === "global" ? { release: true } : {}),
+    ...(fi ? {} : { draft_note: "RSS cross-check is NOT independent: this URL was not found in the source's feed, so the description comes from the article page itself. Check names and figures against the article." }),
+    ...(s.release === true && src.region === "global" && cfg.releases?.enabled && matchTitle(meta.title, rx) ? { release: true } : {}),
   };
-  return cand;
 }
 
 // processStoryHaiku with its FIRST writing call answered by the draft. Later writing calls (line repair, regenerate) go to Haiku.
@@ -108,18 +129,42 @@ export const draftStory = (byId, haikuHelped) => async (c, opts) => {
       };
     },
   };
-  return processStoryHaiku(c, { ...opts, llm });
+  const r = await processStoryHaiku(c, { ...opts, llm });
+  if (r.ok && c.draft_note) r.story.draft_note = c.draft_note;
+  return r;
 };
 
-export async function tryDraft({ cfg, args, log, paths, llm, net, draftCfg }) {
+// Partial files of a draft attempt that must not survive into the normal pipeline's run.
+function cleanPartial(outDir) {
+  for (const f of ["gather.json", "run.log.json", "episode.json", "caption.txt", "episode.meta.json", "sources.txt"]) rmSync(join(outDir, f), { force: true });
+  rmSync(join(outDir, "sources"), { recursive: true, force: true });
+  try { for (const f of readdirSync(outDir)) if (f.endsWith(".tmp")) rmSync(join(outDir, f), { force: true }); } catch { /* no out dir yet */ }
+}
+
+export async function tryDraft({ cfg, args, log, paths, llm, net, draftCfg, fixturesDir = null }) {
+  const t0 = Date.now();
+  let calls = 0, run_id = null;
+  const counted = { ...llm, parse: async (req) => { calls++; return llm.parse(req); } };
   try {
     const { file, stories } = loadDraft({ dir: draftCfg.dir, date: args.date, now: args.now, maxAgeHours: draftCfg.maxAgeHours });
     const stop = new Set(cfg.stoplist.stop);
     const ledgerItems = seenRows(readLedger(paths.ledger, log), args.date, { excludeDate: args.force ? args.date : null }).map((r) => ledgerItem(r, stop));
-    const byId = new Map(), shortlist = [], release_pool = [];
+    const robots = makeRobots(net), rx = cfg.releases ? compileRelease(cfg.releases, cfg.scoring) : null;
+    const feeds = new Map();
+    const feedItemsOf = (src) => {
+      if (!feeds.has(src.id)) feeds.set(src.id, loadSource(src, { now: args.now, maxAgeMs: cfg.scoring.backfill_days * 24 * H, net, baseDir: fixturesDir, robots }).then((r) => (r.ok ? r.items : []), () => []));
+      return feeds.get(src.id);
+    };
+    const byId = new Map(), shortlist = [], release_pool = [], seen = new Set();
     for (const [i, s] of stories.entries()) {
       try {
-        const c = await toCandidate(s, i, { cfg, net, date: args.date, now: args.now, ledgerItems });
+        const key = canonicalize(s.url);
+        if (key && seen.has(key)) throw new Error("same URL as an earlier draft story");
+        const c = await toCandidate(s, i, { cfg, net, now: args.now, ledgerItems, robots, rx, feedItemsOf });
+        const ck = c.ledger.canonical_urls[0];
+        if (ck && seen.has(ck)) throw new Error("same article as an earlier draft story");
+        if (key) seen.add(key);
+        if (ck) seen.add(ck);
         byId.set(c.id, s);
         (c.release && args.n >= 6 && !release_pool.length ? release_pool : shortlist).push(c);
       } catch (e) { log.warn(`draft story ${i + 1} skipped: ${e.message}`); }
@@ -127,16 +172,20 @@ export async function tryDraft({ cfg, args, log, paths, llm, net, draftCfg }) {
     const have = shortlist.length + release_pool.length;
     if (have < draftCfg.minStories) throw new Error(`only ${have} usable draft stories (need ${draftCfg.minStories})`);
     mkdirSync(paths.outDir, { recursive: true });
-    const run_id = `${args.date}-${randomBytes(3).toString("hex")}`;
+    run_id = `${args.date}-${randomBytes(3).toString("hex")}`;
     writeJson(join(paths.outDir, "gather.json"), { run_id, date: args.date, now: new Date(args.now).toISOString(), source: "draft", shortlist, reserves: [], release_pool });
     const haikuHelped = new Set();
-    const r = await writeStage({ cfg, args, log, paths, llm, storyFn: draftStory(byId, haikuHelped), minStories: draftCfg.minStories });
+    // the lines are fixed: no band rewrite in draft mode
+    const r = await writeStage({ cfg, args, log, paths, llm: counted, storyFn: draftStory(byId, haikuHelped), minStories: draftCfg.minStories, rewriteShort: false });
     r.meta.draft = { file, haiku_rewrote: r.meta.stories.map((s) => s.id).filter((id) => haikuHelped.has(id)) };
     writeJson(join(paths.outDir, "episode.meta.json"), r.meta);
     return { used: true, ...r };
   } catch (e) {
-    if (e instanceof ExitError && e.code === EXIT.SPEND_CAP) throw e;
-    rmSync(join(paths.outDir, "gather.json"), { force: true });
+    // money already spent, or an episode / ledger row already written: the normal pipeline must not run on top of it
+    const ep = join(paths.outDir, "episode.json");
+    const wrote = run_id !== null && ((existsSync(ep) && statSync(ep).mtimeMs >= t0) || readLedger(paths.ledger, log).some((r) => r.run_id === run_id));
+    if (calls > 0 || wrote || (e instanceof ExitError && e.code === EXIT.SPEND_CAP)) throw e;
+    cleanPartial(paths.outDir);
     return { used: false, reason: e.message };
   }
 }

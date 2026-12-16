@@ -30,6 +30,7 @@ export function cardA(sv, { index, total, editor }) {
   if (isPrivate(meta)) L.push("PRIVATE NAME PRESENT - do not approve (a person not verified as public counts as private). Approve is hidden; reject this story.");
   if (sv.normalized) L.push("NOTE: hidden or compatibility characters were removed from this story's text; what you see is what is hashed and posted.");
   if (meta.review_flag) L.push(`REVIEW FLAG: weak allegation words: ${meta.review_flag.words.map((w) => oneLine(w, 60)).join(", ")} in ${meta.review_flag.lines.join(", ")}`);
+  if (meta.draft_note) L.push(`DRAFT NOTE: ${oneLine(meta.draft_note, 300)}`);
   // Only the script can span lines; its continuation lines are prefixed so no line of article text can look like a gate label.
   L.push(`HEADLINE: ${oneLine(ep.headline, 1000)}`, ...sv.links.slice(0, 1).map((l) => `LINK: ${oneLine(l.url, 600)}`), `SCRIPT: ${clean(ep.script).split("\n").join("\n| ")}`, `WHY: ${oneLine(ep.why, 1000)}`);
   if (ep.figure) L.push(`FIGURE: ${oneLine(figureText(ep.figure), 400)}`);

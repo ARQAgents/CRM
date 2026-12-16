@@ -96,7 +96,7 @@ export function applyTips(clusters, tips, tc) {
       if (b > (best?.boost ?? 0)) best = { boost: Math.min(b, tc.max_boost), t };
     }
     if (!best) continue;
-    c.score += best.boost;
+    c.score = Math.min(100, c.score + best.boost);
     c.breakdown = { ...c.breakdown, tip: best.boost };
     c.tip = { kind: best.t.kind, nugget_id: best.t.nugget_id, edition_date: best.t.edition_date };
     boosted.push(c);

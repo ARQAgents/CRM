@@ -32,7 +32,7 @@ export function buildCandidates(items, { now, windowMs, cfg, ledgerItems, tips =
   // Major model releases from top-tier sources get a longer freshness window than ordinary stories.
   const mr = cfg.scoring.major_release;
   const mrMs = mr?.enabled ? Math.max(windowMs, mr.window_hours * 3600e3) : windowMs;
-  const fresh = items.filter((i) => i.published >= now - windowMs || (i.published >= now - mrMs && isMajorRelease(i, cfg.scoring)));
+  const fresh = items.filter((i) => i.published >= now - windowMs || (i.published >= now - mrMs && isMajorRelease(i, cfg.scoring, cfg.releases)));
   const passed = [];
   for (const it of fresh) {
     const g = passesGate(it, cfg.topics);
@@ -46,11 +46,11 @@ export function buildCandidates(items, { now, windowMs, cfg, ledgerItems, tips =
     if (!real.length) { drops.tier3_only++; continue; }
     const region = real.some((m) => m.region === "ph") ? "ph" : "global";
     const s = scoreCluster(members, { now, windowMs, scoring: cfg.scoring, topics: cfg.topics, region });
-    const major = members.some((m) => isMajorRelease(m, cfg.scoring));
+    const major = region === "global" && members.some((m) => isMajorRelease(m, cfg.scoring, cfg.releases));
     if (major) {
-      // release news is exempt from the hype penalty and the business-term floor, and gets a rank bonus
-      s.score = Math.min(100, s.score - s.breakdown.hype + mr.score_bonus);
-      s.breakdown.hype = 0; s.breakdown.major_release = mr.score_bonus;
+      // release news is exempt from the business-term floor and gets a rank bonus (hype stays penalised: another member may be a rumor)
+      s.score = Math.min(100, s.score + mr.score_bonus);
+      s.breakdown.major_release = mr.score_bonus;
     } else if (s.breakdown.relevance < (cfg.scoring.min_relevance ?? 1)) s.drop = "no_business_relevance";
     const lead = [...real].sort((a, b) => a.tier - b.tier || b.published - a.published)[0];
     const titleEnts = [...entities(stripOutlet(lead.title), stop)];
