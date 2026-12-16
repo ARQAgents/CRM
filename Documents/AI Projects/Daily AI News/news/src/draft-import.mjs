@@ -181,10 +181,11 @@ export async function tryDraft({ cfg, args, log, paths, llm, net, draftCfg, fixt
     writeJson(join(paths.outDir, "episode.meta.json"), r.meta);
     return { used: true, ...r };
   } catch (e) {
-    // money already spent, or an episode / ledger row already written: the normal pipeline must not run on top of it
+    // an episode / ledger row already written, or the spend cap hit: the normal pipeline must not run on top of it.
+    // A draft that falls short after Haiku checks still falls back (founder rule: a missed day costs more than a few cents twice; the lifetime cap still holds).
     const ep = join(paths.outDir, "episode.json");
     const wrote = run_id !== null && ((existsSync(ep) && statSync(ep).mtimeMs >= t0) || readLedger(paths.ledger, log).some((r) => r.run_id === run_id));
-    if (calls > 0 || wrote || (e instanceof ExitError && e.code === EXIT.SPEND_CAP)) throw e;
+    if (wrote || (e instanceof ExitError && e.code === EXIT.SPEND_CAP)) throw e;
     cleanPartial(paths.outDir);
     return { used: false, reason: e.message };
   }

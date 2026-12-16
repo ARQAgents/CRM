@@ -197,13 +197,12 @@ test("draft-source.json: relative and UNC dirs are refused, max_age_hours is cap
   assert.equal(cfgFor({ dir: drafts, max_age_hours: 500 }).maxAgeHours, 48);
 });
 
-test("once Haiku has been called the draft run is not retried with the normal pipeline", async () => {
+test("a draft that fails after Haiku checks falls back to the normal pipeline", async () => {
   enable(); makeDraft();
   fake.state.check = () => ({ verdict: "distorted", reason: "no" });
-  const { code } = await run();
-  assert.notEqual(code, 0);
+  await run();
   assert.ok(fake.state.calls.length > 0);
-  assert.notEqual(rd(join(out(), "run.log.json")).error, "feeds_below_min", "the normal gather did not run on top");
+  assert.equal(rd(join(out(), "run.log.json")).error, "feeds_below_min", "the normal gather ran after the draft failed");
 });
 
 test("draft mode never re-runs the band rewrite when a story is dropped", async () => {
