@@ -17,6 +17,7 @@ import { assemble } from "../src/assemble.mjs";
 import { validateEpisode } from "../../video/validate.mjs";
 import { passesGate } from "../src/score.mjs";
 import { buildCandidates } from "../src/gather.mjs";
+import { loadFeed } from "../src/feeds.mjs";
 import { loadConfig } from "../src/config.mjs";
 import { fixTag } from "../src/verify.mjs";
 import { writeMessages } from "../src/llm/prompts.mjs";
@@ -331,6 +332,20 @@ test("major release: a tier-1 model release 3 days old is kept; the same age for
   assert.equal(buildCandidates([mk(1, "Introducing GPT-6.3 Astra: new model", "https://o.test/5")], { now, windowMs: win, cfg: off, ledgerItems: [] }).clusters.length, 0);
 });
 
+test("feed_domains: a feed hosted elsewhere loads, but its article links must still be on the source's own domains", async () => {
+  const now = Date.parse("2026-12-16T00:00:00Z");
+  const xml = `<?xml version="1.0"?><rss version="2.0"><channel><title>t</title>
+    <item><title>Good</title><link>https://www.anthropic.com/news/a</link><pubDate>Mon, 15 Dec 2026 00:00:00 +0000</pubDate></item>
+    <item><title>Off domain</title><link>https://evil.example/news/b</link><pubDate>Mon, 15 Dec 2026 00:00:00 +0000</pubDate></item></channel></rss>`;
+  const net = { resolve: async () => ["93.184.216.34"], transport: async () => ({ status: 200, headers: { "content-type": "application/xml" }, text: xml }) };
+  const base = { id: "anthropic", outlet: "Anthropic", region: "global", tier: 1, gate: "none", url: "https://raw.githubusercontent.com/x/y/main/feed.xml", domains: ["anthropic.com"], tz: "+00:00" };
+  const withFd = await loadFeed({ ...base, feed_domains: ["raw.githubusercontent.com"] }, { now, maxAgeMs: 5 * 864e5, net });
+  assert.equal(withFd.ok, true);
+  assert.deepEqual(withFd.items.map((i) => i.title), ["Good"]);
+  const without = await loadFeed(base, { now, maxAgeMs: 5 * 864e5, net });
+  assert.equal(without.ok, false); // feed host not on the article domains
+});
+
 test("fixTag: keeps a supported tag, replaces an unsupported one by keyword match", () => {
   const info = loadConfig().templates.tag_info;
   assert.equal(fixTag("AI TOOLS", "OpenAI and Anthropic found weaknesses in internet cryptography", info), "SECURITY");
@@ -349,3 +364,17 @@ test("figureFromQuote: P1-trillion keeps its scale and shows as Php 1T (2026-12-
   assert.deepEqual(figureFromQuote("its P1-trillion approved investment commitments goal"), { value: "Php 1T", label: "approved investment commitments goal" });
   assert.equal(figureFromQuote("P500 billion worth of approvals").value, "Php 500B");
 });
+test("feed_domains: a feed hosted elsewhere loads, but its article links must still be on the source's own domains", async () => {
+  const now = Date.parse("2026-12-16T00:00:00Z");
+  const xml = `<?xml version="1.0"?><rss version="2.0"><channel><title>t</title>
+    <item><title>Good</title><link>https://www.anthropic.com/news/a</link><pubDate>Mon, 15 Dec 2026 00:00:00 +0000</pubDate></item>
+    <item><title>Off domain</title><link>https://evil.example/news/b</link><pubDate>Mon, 15 Dec 2026 00:00:00 +0000</pubDate></item></channel></rss>`;
+  const net = { resolve: async () => ["93.184.216.34"], transport: async () => ({ status: 200, headers: { "content-type": "application/xml" }, text: xml }) };
+  const base = { id: "anthropic", outlet: "Anthropic", region: "global", tier: 1, gate: "none", url: "https://raw.githubusercontent.com/x/y/main/feed.xml", domains: ["anthropic.com"], tz: "+00:00" };
+  const withFd = await loadFeed({ ...base, feed_domains: ["raw.githubusercontent.com"] }, { now, maxAgeMs: 5 * 864e5, net });
+  assert.equal(withFd.ok, true);
+  assert.deepEqual(withFd.items.map((i) => i.title), ["Good"]);
+  const without = await loadFeed(base, { now, maxAgeMs: 5 * 864e5, net });
+  assert.equal(without.ok, false); // feed host not on the article domains
+});
+
