@@ -376,6 +376,20 @@
       ]
     },
     {
+      "id": "mistral",
+      "outlet": "Mistral AI",
+      "region": "global",
+      "tier": 1,
+      "gate": "none",
+      "url": "https://mistral.ai/news/rss",
+      "enabled": true,
+      "note": "Added 2026-12-16; probed from the Acer (200, text/plain, links on mistral.ai); watch the first G7 runs.",
+      "domains": [
+        "mistral.ai"
+      ],
+      "tz": "+00:00"
+    },
+    {
       "id": "msai",
       "outlet": "Microsoft",
       "region": "global",
