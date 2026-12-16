@@ -13,6 +13,14 @@ function termRe(term) {
 }
 export const hits = (normText, terms) => terms.filter((t) => termRe(t).test(normText));
 
+// Big model release from a top-tier AI source: tier <= max_tier, global, title has a release word and a model word.
+export function isMajorRelease(item, scoring) {
+  const mr = scoring.major_release;
+  if (!mr?.enabled || item.region !== "global" || item.tier > mr.max_tier) return false;
+  const t = norm(item.title);
+  return hits(t, mr.release_terms).length > 0 && hits(t, mr.model_terms).length > 0;
+}
+
 // Item-level relevance gate. gate: none | ai | ph.
 export function passesGate(item, topics) {
   if (item.gate === "none") return { ok: true };

@@ -15,5 +15,13 @@
   "window_hours": 30,
   "backfill_days": 5,
   "min_global_for_no_backfill": 2,
-  "cluster_max": 8
+  "cluster_max": 8,
+  "major_release": {
+    "enabled": true,
+    "window_hours": 72,
+    "max_tier": 1,
+    "release_terms": ["release", "releases", "released", "launch*", "introduc*", "unveil*", "announc*", "rolls out", "now available"],
+    "model_terms": ["model", "models", "gpt*", "gemini*", "claude*", "llama*", "grok*", "gemma*", "nemotron*", "mistral*", "deepseek*", "qwen*"],
+    "score_bonus": 25
+  }
 }
