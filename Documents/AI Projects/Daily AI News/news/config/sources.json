@@ -326,11 +326,28 @@
       "region": "global",
       "tier": 1,
       "gate": "none",
-      "url": "https://www.anthropic.com/rss.xml",
-      "enabled": false,
-      "reason": "HTTP 404, no official feed (2026-12-06 probe)",
+      "url": "https://raw.githubusercontent.com/Olshansk/rss-feeds/main/feeds/feed_anthropic_news.xml",
+      "enabled": true,
+      "note": "Unofficial community feed (Anthropic has no official feed). The feed is fetched from feed_domains; every article link must still be on anthropic.com. Re-enabled 2026-12-16; watch the first runs.",
+      "feed_domains": [
+        "raw.githubusercontent.com"
+      ],
       "domains": [
         "anthropic.com"
+      ],
+      "tz": "+00:00"
+    },
+    {
+      "id": "mistral",
+      "outlet": "Mistral AI",
+      "region": "global",
+      "tier": 1,
+      "gate": "none",
+      "url": "https://mistral.ai/news/rss",
+      "enabled": true,
+      "note": "Added 2026-12-16; not yet probed from the G7, so watch the first runs.",
+      "domains": [
+        "mistral.ai"
       ],
       "tz": "+00:00"
     },

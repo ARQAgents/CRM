@@ -76,7 +76,7 @@ export async function loadFeed(source, { now, maxAgeMs, net, baseDir }) {
     let xml;
     if (source.url.startsWith("file:")) xml = readFileSync(join(baseDir, source.url.slice(5)), "utf8");
     else {
-      const r = await fetchLimited(source.url, { net, domains: source.domains, kind: "feed", timeoutMs: 20000, maxBytes: 8_000_000 });
+      const r = await fetchLimited(source.url, { net, domains: source.feed_domains ?? source.domains, kind: "feed", timeoutMs: 20000, maxBytes: 8_000_000 });
       if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
       xml = r.text;
     }
