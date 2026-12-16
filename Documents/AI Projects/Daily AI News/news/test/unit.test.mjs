@@ -309,6 +309,28 @@ test("relevance gate: zero business relevance is dropped regardless of score", (
   assert.equal(r.all.find((c) => c.drop)?.drop, "no_business_relevance");
 });
 
+test("major release: a tier-1 model release 3 days old is kept; the same age for an ordinary story is not", () => {
+  const cfg = loadConfig();
+  const now = Date.parse("2026-12-14T00:00:00Z");
+  const old = now - 70 * 3600e3;
+  const mk = (tier, title, url, published = old) => item({ outlet: "OpenAI", tier, title, url, summary: "", published });
+  const win = 30 * 3600e3, run = (items) => buildCandidates(items, { now, windowMs: win, cfg, ledgerItems: [] });
+  // release word + model word, no business term, benchmark in title: still kept (relevance floor and hype penalty waived)
+  const r1 = run([mk(1, "Introducing GPT-6.3 Astra: new model tops benchmarks", "https://o.test/1")]);
+  assert.equal(r1.clusters.length, 1);
+  assert.equal(r1.clusters[0].breakdown.major_release, cfg.scoring.major_release.score_bonus);
+  assert.equal(r1.clusters[0].breakdown.hype, 0);
+  // ordinary story the same age is out of window
+  assert.equal(run([mk(1, "Acme launches AI tool with new pricing for small business", "https://o.test/2")]).clusters.length, 0);
+  // tier 2 outlet does not qualify
+  assert.equal(run([mk(2, "Introducing GPT-6.3 Astra: new model", "https://o.test/3")]).clusters.length, 0);
+  // older than the 72h major-release window: out
+  assert.equal(run([mk(1, "Introducing GPT-6.3 Astra: new model", "https://o.test/4", now - 80 * 3600e3)]).clusters.length, 0);
+  // switch off in config: back to the old behaviour
+  const off = { ...cfg, scoring: { ...cfg.scoring, major_release: { ...cfg.scoring.major_release, enabled: false } } };
+  assert.equal(buildCandidates([mk(1, "Introducing GPT-6.3 Astra: new model", "https://o.test/5")], { now, windowMs: win, cfg: off, ledgerItems: [] }).clusters.length, 0);
+});
+
 test("fixTag: keeps a supported tag, replaces an unsupported one by keyword match", () => {
   const info = loadConfig().templates.tag_info;
   assert.equal(fixTag("AI TOOLS", "OpenAI and Anthropic found weaknesses in internet cryptography", info), "SECURITY");
