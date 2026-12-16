@@ -7,7 +7,7 @@ import { makeRobots } from "./robots.mjs";
 import { openPageDates } from "./page-dates.mjs";
 import { canonicalize } from "./url.mjs";
 import { enrich, cluster, ledgerItem, matchesLedger, titleNorm } from "./cluster.mjs";
-import { passesGate, scoreCluster } from "./score.mjs";
+import { passesGate, scoreCluster, isMajorRelease } from "./score.mjs";
 import { fetchArticle, makeWindow, MIN_USABLE_CHARS } from "./article.mjs";
 import { entities, stripOutlet } from "./text.mjs";
 import { readLedger, seenRows } from "./ledger.mjs";
@@ -29,7 +29,10 @@ export function buildCandidates(items, { now, windowMs, cfg, ledgerItems, tips =
   const stop = new Set(cfg.stoplist.stop);
   const drops = { gate: 0, ledger: 0, tier3_only: 0, below_floor: 0, no_relevance: 0 };
   const samples = [];
-  const fresh = items.filter((i) => i.published >= now - windowMs);
+  // Major model releases from top-tier sources get a longer freshness window than ordinary stories.
+  const mr = cfg.scoring.major_release;
+  const mrMs = mr?.enabled ? Math.max(windowMs, mr.window_hours * 3600e3) : windowMs;
+  const fresh = items.filter((i) => i.published >= now - windowMs || (i.published >= now - mrMs && isMajorRelease(i, cfg.scoring)));
   const passed = [];
   for (const it of fresh) {
     const g = passesGate(it, cfg.topics);
@@ -43,7 +46,12 @@ export function buildCandidates(items, { now, windowMs, cfg, ledgerItems, tips =
     if (!real.length) { drops.tier3_only++; continue; }
     const region = real.some((m) => m.region === "ph") ? "ph" : "global";
     const s = scoreCluster(members, { now, windowMs, scoring: cfg.scoring, topics: cfg.topics, region });
-    if (s.breakdown.relevance < (cfg.scoring.min_relevance ?? 1)) s.drop = "no_business_relevance";
+    const major = members.some((m) => isMajorRelease(m, cfg.scoring));
+    if (major) {
+      // release news is exempt from the hype penalty and the business-term floor, and gets a rank bonus
+      s.score = Math.min(100, s.score - s.breakdown.hype + mr.score_bonus);
+      s.breakdown.hype = 0; s.breakdown.major_release = mr.score_bonus;
+    } else if (s.breakdown.relevance < (cfg.scoring.min_relevance ?? 1)) s.drop = "no_business_relevance";
     const lead = [...real].sort((a, b) => a.tier - b.tier || b.published - a.published)[0];
     const titleEnts = [...entities(stripOutlet(lead.title), stop)];
     clusters.push({ region, members, lead, ...s, tier: Math.min(...members.map((m) => m.tier)), newest: Math.max(...members.map((m) => m.published)), topic: titleEnts[0] ?? null });
