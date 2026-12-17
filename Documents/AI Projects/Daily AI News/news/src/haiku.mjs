@@ -8,7 +8,7 @@ import { isEnglishWord } from "./lexicon.mjs";
 import { LlmError } from "./llm/ollama.mjs";
 import { detectWireEvidence } from "./wire.mjs";
 import { splitSentences, writeSchema, rewriteSchema, REWRITE_SYSTEM, rewriteUser, checkSchema, WRITE_SYSTEM, writeUser, checkSystem, checkUser, newNonce, ASSERTER_RE } from "./llm/haiku-prompts.mjs";
-import { strongHits, weakHits, isAttributed, openerAttributed, maskAttribution, nameIn, attributedTo, ownAttribution, hasHedge, isEvaluative, isImpact, scanPersons, entitiesIn, personNames, hasRoleInSource, independentSources, sourceGrams, copyOverlap, supportCheck, rssCrossCheck, rssTitleOverlap, rssTextOf } from "./legal.mjs";
+import { strongHits, weakHits, isAttributed, openerAttributed, maskAttribution, nameIn, attributedTo, ownAttribution, hasHedge, isEvaluative, isImpact, interpretiveHits, scanPersons, personCues, entitiesIn, personNames, hasRoleInSource, independentSources, sourceGrams, copyOverlap, supportCheck, rssCrossCheck, rssTitleOverlap, rssTextOf } from "./legal.mjs";
 
 const NUMBER_WORDS = new Set("two three four five six seven eight nine ten eleven twelve twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million billion trillion".split(" "));
 // a definite description or pronoun that stands for a named party (D4): "the company was sued" is an allegation about someone
@@ -58,7 +58,8 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, sh
   const secondToks = new Set(toks(second ?? ""));
   const secondOnly = new Set(second ? sec2.flatMap((x) => scanWords(sanitize(x)).filter((w) => (w.kind !== "low" && !(w.start && w.kind === "cap" && isEnglishWord(w.norm))) || (w.kind === "low" && NUMBER_WORDS.has(w.norm))).map((w) => w.norm).concat(toks(x).filter((w) => /\d/.test(w)))).filter((w) => !primaryWords.has(w) && !secondToks.has(w)) : []);
   const sourceText = `${title}. ${window}`;
-  const knownPersons = scanPersons(sourceText, legal, { ctx, exclude: noExclude, source: sourceText }).persons;
+  const cues = personCues(sourceText, legal); // person/org cues over the source: computed once per story, shared by every line
+  const knownPersons = scanPersons(sourceText, legal, { ctx, exclude: noExclude, source: sourceText, cues }).persons;
   const storyHasEntity = entitiesIn(`${title}. ${c.window_text.slice(0, 600)}`, ctx, legal, noExclude).length > 0;
   const attributed = (t) => isAttributed(t, legal) || openerAttributed(t, [outlet, wire, second], legal);
   let notes = [];
@@ -113,7 +114,8 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, sh
           else Object.assign(rec, { support_ids: sc.ids.map((i) => `S${i}`), support: sc.text, ...(sc.warnings.length ? { support_warnings: sc.warnings } : {}) });
           // spot check: "reporter" on an interpretive line whose support has no quote and no attribution is really nobody's statement
           const interpretive = isEvaluative(l.text, legal) || isImpact(l.text, legal);
-          if (asserter === "reporter" && sc.ok && interpretive && !isEvaluative(sc.text ?? "", legal) && !isImpact(sc.text ?? "", legal) && !/["“”«»]/.test(sc.text ?? "") && !isAttributed(sc.text ?? "", legal)) { asserter = "unattributed"; rec.asserter_downgraded = true; }
+          const supportWords = interpretiveHits(sc.text ?? "", legal);
+          if (asserter === "reporter" && sc.ok && interpretive && !interpretiveHits(l.text, legal).every((w) => supportWords.includes(w)) && !/["“”«»]/.test(sc.text ?? "") && !isAttributed(sc.text ?? "", legal)) { asserter = "unattributed"; rec.asserter_downgraded = true; }
           if (!ASSERTER_RE.test(asserter)) flag(l.id, l.field, l.text, "checker", "asserter", "the checker did not say who asserts this");
           else {
             rec.asserter = asserter;
@@ -134,10 +136,11 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, sh
         rec.allegation_words = hits;
         if (weak.length && entBearing) rec.weak_words = weak;
         // people: the code's detection unioned with the checker's list; every named person must be a public figure by an adjacent role in the source
-        const scan = scanPersons(masked, legal, { ctx, exclude: noExclude, source: `${sourceText} ${l.text}`, known: knownPersons });
+        const scan = scanPersons(masked, legal, { ctx, exclude: noExclude, source: sourceText, known: knownPersons, cues });
         const persons = [...new Map([...scan.persons, ...checkerPersons, ...scan.possible.filter((n) => checkerPersons.some((c) => norm(c) === norm(n)))].map((n) => [norm(n), n])).values()];
         const possible = scan.possible.filter((n) => !persons.some((p) => norm(p) === norm(n)));
         if (possible.length && (hits.length || weak.length)) rec.possible_persons = possible; // soft: shown on the approval card, never a drop
+        if (scan.org.length && (hits.length || weak.length)) rec.possible_orgs = scan.org; // would be a possible person but the source uses it as an org/product: still shown, never a drop
         rec.persons = persons.map((n) => ({ name: n, public: hasRoleInSource(n, sourceText, legal) }));
         for (const p of rec.persons) if (!p.public) flag(l.id, l.field, l.text, "code", "private_person", `names ${p.name}, who is not identified in the article as an official, executive or public figure by a title next to the name; remove the name (use the role or the company)`);
         // an allegation word and a named person in one line: only a public figure, with the attribution in the sentence itself
@@ -262,8 +265,8 @@ function finish({ c, d, why, sentences, ss, second, ctx, title, outlet, cfg, arg
     rss.ok = ov.ok;
   }
   review.rss_check = rss;
-  const possibleLines = lines.filter((l) => l.possible_persons?.length);
-  if (possibleLines.length) review.possible_person = { names: [...new Set(possibleLines.flatMap((l) => l.possible_persons))], lines: possibleLines.map((l) => l.id) }; // soft flag for the human gate
+  const possibleLines = lines.filter((l) => l.possible_persons?.length || l.possible_orgs?.length);
+  if (possibleLines.length) review.possible_person = { names: [...new Set(possibleLines.flatMap((l) => l.possible_persons ?? []))], org: [...new Set(possibleLines.flatMap((l) => l.possible_orgs ?? []))], lines: possibleLines.map((l) => l.id) }; // soft flag for the human gate
   if (!rss.ok) { review.actions.push({ attempt, action: "drop_story", reason: "rss_mismatch" }); return fail("rss_mismatch", { entities: rss.checked }); }
 
   // allegation gate: blocklist word + named person/company in an output line
