@@ -31,8 +31,9 @@ export function cardA(sv, { index, total, editor }) {
   if (sv.normalized) L.push("NOTE: hidden or compatibility characters were removed from this story's text; what you see is what is hashed and posted.");
   if (meta.review_flag) L.push(`REVIEW FLAG: weak allegation words: ${meta.review_flag.words.map((w) => oneLine(w, 60)).join(", ")} in ${meta.review_flag.lines.join(", ")}`);
   // interpretive lines (what it means / what to watch / why it matters): sourced like facts, but the approver should read them first
-  const impl = (meta.lines ?? []).filter((l) => ["meaning", "watch", "why"].includes(l.part));
-  if (impl.length) L.push("MEANS/WATCH (check these against the source):", ...impl.map((l) => `   ${oneLine(l.id, 8)} [${oneLine(l.part, 10)}]: ${oneLine(l.text, 400)}${l.asserter ? `  (asserted by ${oneLine(l.asserter, 80)})` : ""}`));
+  const impl = (meta.lines ?? []).filter((l) => ["meaning", "watch", "why"].includes(l.part) || l.asserter === "unattributed");
+  if (meta.possible_person) L.push(`POSSIBLE PERSON (unconfirmed name in an allegation line): ${meta.possible_person.names.map((n) => oneLine(n, 100)).join(", ")} in ${meta.possible_person.lines.join(", ")}`);
+  if (impl.length) L.push("MEANS/WATCH (check these against the source):", ...impl.map((l) => `   ${oneLine(l.id, 8)} [${oneLine(l.part ?? "-", 10)}]: ${oneLine(l.text, 400)}${l.asserter ? `  (asserted by ${oneLine(l.asserter, 80)})` : ""}`));
   if (meta.draft_note) L.push(`DRAFT NOTE: ${oneLine(meta.draft_note, 300)}`);
   // Only the script can span lines; its continuation lines are prefixed so no line of article text can look like a gate label.
   L.push(`HEADLINE: ${oneLine(ep.headline, 1000)}`, ...sv.links.slice(0, 1).map((l) => `LINK: ${oneLine(l.url, 600)}`), `SCRIPT: ${clean(ep.script).split("\n").join("\n| ")}`, `WHY: ${oneLine(ep.why, 1000)}`);

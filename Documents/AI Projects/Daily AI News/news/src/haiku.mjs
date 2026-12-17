@@ -8,12 +8,14 @@ import { isEnglishWord } from "./lexicon.mjs";
 import { LlmError } from "./llm/ollama.mjs";
 import { detectWireEvidence } from "./wire.mjs";
 import { splitSentences, writeSchema, rewriteSchema, REWRITE_SYSTEM, rewriteUser, checkSchema, WRITE_SYSTEM, writeUser, checkSystem, checkUser, newNonce, ASSERTER_RE } from "./llm/haiku-prompts.mjs";
-import { strongHits, weakHits, isAttributed, openerAttributed, maskAttribution, nameIn, attributedTo, ownAttribution, hasHedge, isEvaluative, entitiesIn, personNames, hasRoleInSource, independentSources, sourceGrams, copyOverlap, supportCheck, rssCrossCheck, rssTitleOverlap, rssTextOf } from "./legal.mjs";
+import { strongHits, weakHits, isAttributed, openerAttributed, maskAttribution, nameIn, attributedTo, ownAttribution, hasHedge, isEvaluative, isImpact, scanPersons, entitiesIn, personNames, hasRoleInSource, independentSources, sourceGrams, copyOverlap, supportCheck, rssCrossCheck, rssTitleOverlap, rssTextOf } from "./legal.mjs";
 
 const NUMBER_WORDS = new Set("two three four five six seven eight nine ten eleven twelve twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million billion trillion".split(" "));
 // a definite description or pronoun that stands for a named party (D4): "the company was sued" is an allegation about someone
-const DEFINITE = /\b(?:the|this|that|its|their)\s+(?:company|firm|startup|start-up|bank|clinic|ceo|founder|executive|developer|maker|agency|operator|platform|regulator|lender|group)\b|\b(?:he|she|they|it|his|her|him|them)\b|\bang\s+(?:kumpanya|kompanya|bangko|startup)\b|\b(?:siya|sila|niya|nila)\b/i;
-const QUOTE_RE = /"([^"]+)"/g;
+// Pronouns stand for a party only in a line with a STRONG allegation word ("It was sued"); a weak word ("It found a vulnerability") needs the noun.
+const DEFINITE_NOUN = /\b(?:the|this|that|its|their)\s+(?:company|firm|startup|start-up|bank|clinic|ceo|founder|executive|developer|maker|agency|operator|platform|regulator|lender|group)\b|\bang\s+(?:kumpanya|kompanya|bangko|startup)\b/i;
+const PRONOUN = /\b(?:he|she|they|it|his|her|him|them)\b|\b(?:siya|sila|niya|nila)\b/i;
+const QUOTE_RE = /"([^"]+)"|«([^»]+)»|(?<=^|[\s(])'([^']{15,}?)'(?=[\s.,;:)!?]|$)/g; // run on norm(): curly double quotes are already straight
 const QUOTE_MAX_STORY = 40, QUOTE_MAX_OUTLET = 25;
 const citeIds = (cite, n) => [...new Set((Array.isArray(cite) ? cite : []).map((c) => /^S?(\d+)$/i.exec(String(c).trim())).filter(Boolean).map((m) => Number(m[1])).filter((i) => i >= 1 && i <= n))];
 
@@ -55,9 +57,10 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, sh
   const primaryWords = new Set(toks(c.window_text));
   const secondToks = new Set(toks(second ?? ""));
   const secondOnly = new Set(second ? sec2.flatMap((x) => scanWords(sanitize(x)).filter((w) => (w.kind !== "low" && !(w.start && w.kind === "cap" && isEnglishWord(w.norm))) || (w.kind === "low" && NUMBER_WORDS.has(w.norm))).map((w) => w.norm).concat(toks(x).filter((w) => /\d/.test(w)))).filter((w) => !primaryWords.has(w) && !secondToks.has(w)) : []);
+  const sourceText = `${title}. ${window}`;
+  const knownPersons = scanPersons(sourceText, legal, { ctx, exclude: noExclude, source: sourceText }).persons;
   const storyHasEntity = entitiesIn(`${title}. ${c.window_text.slice(0, 600)}`, ctx, legal, noExclude).length > 0;
   const attributed = (t) => isAttributed(t, legal) || openerAttributed(t, [outlet, wire, second], legal);
-  const sourceText = `${title}. ${window}`;
   let notes = [];
   const spentUsd = () => llm.spend?.summary().run_usd ?? 0;
   const lineOf = (d, id) => (id === "H" ? { get text() { return d.headline; }, set text(v) { d.headline = v; }, cite: [1] } : id === "W" ? d.why : d.sentences.find((s) => s.id === id));
@@ -82,7 +85,8 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, sh
         const v = verdicts.get(l.id);
         const masked = mask(l.text);
         const ents = entitiesIn(masked, ctx, legal, noExclude);
-        const entBearing = ents.length > 0 || (storyHasEntity && DEFINITE.test(l.text));
+        const hits = strongHits(l.text, legal), weak = weakHits(l.text, legal);
+        const entBearing = ents.length > 0 || (storyHasEntity && (DEFINITE_NOUN.test(l.text) || (hits.length > 0 && PRONOUN.test(l.text))));
         const rec = { entities: ents, ...(entBearing ? { entity_bearing: true } : {}), ...(l.part ? { part: l.part } : {}) };
         // which outlet's sentences does the line use? the writer's cites, the checker's support ids, and names/numbers found only in the second excerpt
         const ids = [...new Set([...l.cite, ...citeIds(v?.support ?? [], ss.length)])];
@@ -90,7 +94,6 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, sh
         const usesSecond = !!second && (ids.some((i) => i > n1) || lineToks.some((w) => secondOnly.has(w)));
         const usesPrimary = ids.some((i) => i <= n1);
         if (usesSecond) rec.uses_second = true;
-        const hits = strongHits(l.text, legal), weak = weakHits(l.text, legal);
         if (second && l.field !== "headline") {
           if (usesSecond && !attributedTo(l.text, second, legal)) flag(l.id, l.field, l.text, "code", "second_attribution", `uses a fact from ${second}'s sentences without attributing it to ${second} ("according to ${second}", "${second} reports that", "Per ${second},")`);
           else if (usesSecond && usesPrimary && l.id !== "L1" && !attributedTo(l.text, outlet, legal)) flag(l.id, l.field, l.text, "code", "second_attribution", `mixes facts from ${outlet} and ${second}; attribute each to its outlet or split the line`);
@@ -98,7 +101,7 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, sh
         }
         // a headline cannot carry an attribution: it must not state the second outlet's allegations or numbers
         if (second && l.field === "headline" && usesSecond && (hits.length || weak.length || lineToks.some((w) => /\d/.test(w) && secondOnly.has(w)))) flag(l.id, l.field, l.text, "code", "headline_second", `the headline states an allegation or number that only ${second} reports; keep it to ${outlet}'s facts`);
-        const asserter = String(v?.asserter ?? "").trim();
+        let asserter = String(v?.asserter ?? "").trim();
         const names = [outlet, wire, second];
         const checkerPersons = (Array.isArray(v?.persons) ? v.persons : []).map((p) => sanitize(String(p))).filter((p) => p.length >= 3 && p.length <= 60 && norm(l.text).includes(norm(p))).slice(0, 5);
         if (!v) flag(l.id, l.field, l.text, "checker", "unchecked", "not checked");
@@ -108,12 +111,16 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, sh
           const sc = supportCheck(l.text, v.support ?? [], ss, { outlet, wire, stoplist: cfg.stoplist, title, fullCtx: ctx, opts: vopts });
           if (!sc.ok) flag(l.id, l.field, l.text, "code", "support", sc.reason);
           else Object.assign(rec, { support_ids: sc.ids.map((i) => `S${i}`), support: sc.text, ...(sc.warnings.length ? { support_warnings: sc.warnings } : {}) });
+          // spot check: "reporter" on an interpretive line whose support has no quote and no attribution is really nobody's statement
+          const interpretive = isEvaluative(l.text, legal) || isImpact(l.text, legal);
+          if (asserter === "reporter" && sc.ok && interpretive && !isEvaluative(sc.text ?? "", legal) && !isImpact(sc.text ?? "", legal) && !/["“”«»]/.test(sc.text ?? "") && !isAttributed(sc.text ?? "", legal)) { asserter = "unattributed"; rec.asserter_downgraded = true; }
           if (!ASSERTER_RE.test(asserter)) flag(l.id, l.field, l.text, "checker", "asserter", "the checker did not say who asserts this");
           else {
             rec.asserter = asserter;
             if (asserter === "unattributed" && entBearing && isEvaluative(l.text, legal)) flag(l.id, l.field, l.text, "code", "unattributed_evaluative", `evaluative claim about ${ents[0] ?? "the company"} that the article does not attribute to anyone; state only attributed facts`);
             // what it means / what to watch / the closing why-it-matters line: sourced like any fact, so someone must be on record for it
             const impl = ["meaning", "watch", "why"].includes(l.part) || (shape === "brief" && l.field === "script" && l.id === d.sentences.at(-1).id);
+            if (asserter === "unattributed" && l.field === "script" && interpretive && !impl) flag(l.id, l.field, l.text, "code", "unattributed_implication", "an evaluative or what-it-means sentence the article does not attribute to anyone; say only what the source says, or leave it out");
             if (impl && l.field === "script") {
               const q = /^quoted:(.+)$/.exec(asserter);
               if (asserter === "unattributed") flag(l.id, l.field, l.text, "code", "unattributed_implication", "a what-it-means / what-to-watch / why-it-matters sentence must be something the article attributes to someone (or states as its own reporting); say what the source says, or leave it out");
@@ -127,20 +134,23 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, sh
         rec.allegation_words = hits;
         if (weak.length && entBearing) rec.weak_words = weak;
         // people: the code's detection unioned with the checker's list; every named person must be a public figure by an adjacent role in the source
-        const persons = [...new Map([...personNames(masked, legal, noExclude, ctx), ...checkerPersons].map((n) => [norm(n), n])).values()];
+        const scan = scanPersons(masked, legal, { ctx, exclude: noExclude, source: `${sourceText} ${l.text}`, known: knownPersons });
+        const persons = [...new Map([...scan.persons, ...checkerPersons, ...scan.possible.filter((n) => checkerPersons.some((c) => norm(c) === norm(n)))].map((n) => [norm(n), n])).values()];
+        const possible = scan.possible.filter((n) => !persons.some((p) => norm(p) === norm(n)));
+        if (possible.length && (hits.length || weak.length)) rec.possible_persons = possible; // soft: shown on the approval card, never a drop
         rec.persons = persons.map((n) => ({ name: n, public: hasRoleInSource(n, sourceText, legal) }));
         for (const p of rec.persons) if (!p.public) flag(l.id, l.field, l.text, "code", "private_person", `names ${p.name}, who is not identified in the article as an official, executive or public figure by a title next to the name; remove the name (use the role or the company)`);
         // an allegation word and a named person in one line: only a public figure, with the attribution in the sentence itself
-        if ((hits.length || weak.length)) for (const p of rec.persons) if (p.public && !(ownAttribution(l.text, names, asserter, legal) || (!hits.length && attributed(l.text)))) flag(l.id, l.field, l.text, "code", "person_allegation", `names ${p.name} in a line with "${(hits[0] ?? weak[0])}" without attributing it in the sentence; use the role or the company, or attribute it`);
+        if ((hits.length || weak.length)) for (const p of rec.persons) if (p.public && !(ownAttribution(l.text, names, asserter, legal, args.lang) || (!hits.length && attributed(l.text)))) flag(l.id, l.field, l.text, "code", "person_allegation", `names ${p.name} in a line with "${(hits[0] ?? weak[0])}" without attributing it in the sentence; use the role or the company, or attribute it`);
         // strong allegation + a named (or clearly referred-to) party: this very line carries a hedge or an attribution to the story's own outlet(s)/wire, or the quoted party
-        if (hits.length && entBearing && !ownAttribution(l.text, names, asserter, legal)) flag(l.id, l.field, l.text, "code", "allegation_attribution", `states "${hits[0]}" about ${ents[0] ?? "the company"} without its own attribution in this sentence; hedge it ("alleged", "reportedly") or name the source (${[outlet, wire, second].filter(Boolean).join(" / ")}); line 1's opener does not cover it`);
-        else if (!hits.length && weak.length && entBearing && !attributed(l.text) && !hasHedge(l.text, legal)) flag(l.id, l.field, l.text, "code", "weak_attribution", `"${weak[0]}" about ${ents[0] ?? "the company"} needs attribution or a hedge in this sentence`);
+        if (hits.length && entBearing && !ownAttribution(l.text, names, asserter, legal, args.lang)) flag(l.id, l.field, l.text, "code", "allegation_attribution", `states "${hits[0]}" about ${ents[0] ?? "the company"} without its own attribution in this sentence; hedge it ("alleged", "reportedly") or name the source (${[outlet, wire, second].filter(Boolean).join(" / ")}); line 1's opener does not cover it`);
+        else if (!hits.length && weak.length && entBearing && !attributed(l.text) && !hasHedge(l.text, legal, args.lang)) flag(l.id, l.field, l.text, "code", "weak_attribution", `"${weak[0]}" about ${ents[0] ?? "the company"} needs attribution or a hedge in this sentence`);
         info.set(l.id, rec);
       }
       // attributed quotes are capped at 40 words per story and 25 per outlet (we paraphrase; we do not republish)
       const quoted = { story: 0 };
       for (const s of d.sentences) {
-        const w = [...s.text.matchAll(QUOTE_RE)].reduce((n, m) => n + countWords(m[1]), 0);
+        const w = [...norm(s.text).matchAll(QUOTE_RE)].reduce((n, m) => n + countWords(m[1] ?? m[2] ?? m[3] ?? ""), 0);
         if (!w) continue;
         const who = info.get(s.id)?.uses_second ? second : outlet;
         quoted.story += w; quoted[who] = (quoted[who] ?? 0) + w;
@@ -252,6 +262,8 @@ function finish({ c, d, why, sentences, ss, second, ctx, title, outlet, cfg, arg
     rss.ok = ov.ok;
   }
   review.rss_check = rss;
+  const possibleLines = lines.filter((l) => l.possible_persons?.length);
+  if (possibleLines.length) review.possible_person = { names: [...new Set(possibleLines.flatMap((l) => l.possible_persons))], lines: possibleLines.map((l) => l.id) }; // soft flag for the human gate
   if (!rss.ok) { review.actions.push({ attempt, action: "drop_story", reason: "rss_mismatch" }); return fail("rss_mismatch", { entities: rss.checked }); }
 
   // allegation gate: blocklist word + named person/company in an output line
@@ -279,7 +291,7 @@ function finish({ c, d, why, sentences, ss, second, ctx, title, outlet, cfg, arg
     story: {
       id: c.id, region: c.region, ...s, ...(figure ? { figure } : {}), sources: [outlet, ...others].slice(0, 2), actionable: c.actionable, claims: cited, regenerated: attempt > 1, review,
       lines, named, copy_overlap: { max_run: Math.max(0, ...lines.map((l) => l.copy_max_run ?? 0)), limit: 8 }, wire_evidence: review.wire_evidence,
-      ...(allegation ? { allegation: true, red: true, allegation_detail: allegation } : {}), ...(review.review_flag ? { review_flag: review.review_flag } : {}),
+      ...(allegation ? { allegation: true, red: true, allegation_detail: allegation } : {}), ...(review.review_flag ? { review_flag: review.review_flag } : {}), ...(review.possible_person ? { possible_person: review.possible_person } : {}),
     },
   };
 }

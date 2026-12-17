@@ -364,7 +364,7 @@ const privStory = () => mkStory({ window_text: PRIV, primary: { title: "Acme Cor
 
 test("C1f private individuals are never named; officials with a role in the article may be", async () => {
   const r = await run(privStory(), PRIV_SPEC, { band: 45 });
-  assert.ok(r.ok, JSON.stringify(r.detail));
+  assert.ok(r.ok, JSON.stringify(r.detail) + JSON.stringify(r.review.flags.map((f) => [f.id, f.kind, f.reason.slice(0, 80)])));
   assert.ok(r.review.flags.some((f) => f.kind === "private_person" && f.id === "L2" && /Mark Santos/.test(f.reason)));
   assert.ok(!r.review.flags.some((f) => /Jane Reyes/.test(f.reason)));
   assert.ok(!r.story.script.includes("Mark Santos"));
