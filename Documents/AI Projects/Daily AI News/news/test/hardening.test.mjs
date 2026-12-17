@@ -252,7 +252,7 @@ const mkStory = (over = {}) => ({
   members: [{ outlet: "Rappler", url: RAPPLER, title: "Acme Corp sued over unpaid taxes", tier: 2 }], ...over,
 });
 const GOOD = {
-  tag: "REGULATION", headline: "Regulator says Acme Corp was sued over unpaid taxes",
+  tag: "REGULATION", headline: "Regulator reportedly sues Acme Corp over unpaid taxes",
   sentences: [
     { text: "According to Rappler, regulators sued Acme Corp on Monday over unpaid taxes.", n: 1 },
     { text: "The regulator claims the firm Acme Corp owes 4 million pesos in taxes.", n: 2 },
@@ -293,7 +293,7 @@ test("C1b corroborated by 2 domains -> kept, red flag, evidence recorded, attrib
   assert.equal(r.story.allegation, true);
   assert.equal(r.story.red, true);
   assert.deepEqual(r.story.allegation_detail.independent_sources.sort(), ["inquirer.net", "rappler.com"]);
-  assert.match(r.story.headline, /says/); // attributed headline
+  assert.match(r.story.headline, /reportedly/); // hedged headline
 });
 
 test("C1c wire syndication counts as ONE source, same registrable domain counts as one", async () => {
@@ -317,14 +317,23 @@ test("C1d an unattributed allegation headline is flagged and regenerated; droppe
   assert.equal(r.review.actions.filter((x) => x.action === "repair").length, 2);
 });
 
-test("C1d2 story-level attribution: line 1 'According to <outlet>' covers later script lines (no flag, no regeneration)", async () => {
-  const spec = structuredClone(GOOD);
-  spec.sentences[1] = { text: "Acme Corp was sued over unpaid taxes of 4 million pesos.", n: 2 };
+test("C1d2 (round 2) line 1's opener no longer covers a later allegation line: it needs its own hedge or outlet attribution", async () => {
+  const bare = structuredClone(GOOD);
+  bare.sentences[1] = { text: "Acme Corp was sued over unpaid taxes of 4 million pesos.", n: 2 };
   const members = [...mkStory().members, { outlet: "Inquirer", url: "https://business.inquirer.net/b", title: "x", tier: 2 }];
-  const r = await run(mkStory({ members }), spec);
-  assert.ok(r.ok, JSON.stringify(r.detail));
-  assert.ok(!r.review.flags.some((f) => f.kind === "allegation_attribution"));
-  assert.equal(r.f.state.writes.Rappler, 1);
+  const r = await run(mkStory({ members }), bare);
+  assert.ok(r.review.flags.some((f) => f.kind === "allegation_attribution" && f.id === "L2"), "L2 flagged");
+  const hedged = structuredClone(GOOD);
+  hedged.sentences[1] = { text: "Acme Corp was reportedly sued over unpaid taxes of 4 million pesos.", n: 2 };
+  const ok = await run(mkStory({ members }), hedged);
+  assert.ok(ok.ok, JSON.stringify(ok.detail));
+  assert.ok(!ok.review.flags.some((f) => f.kind === "allegation_attribution" && f.id === "L2"));
+  const named = structuredClone(GOOD);
+  named.sentences[1] = { text: "Per Rappler, Acme Corp was sued over unpaid taxes of 4 million pesos.", n: 2 };
+  assert.ok(!(await run(mkStory({ members }), named)).review.flags.some((f) => f.id === "L2" && f.kind === "allegation_attribution"));
+  const third = structuredClone(GOOD);
+  third.sentences[1] = { text: "According to Bloomberg, Acme Corp was sued over unpaid taxes of 4 million pesos.", n: 2 };
+  assert.ok((await run(mkStory({ members }), third)).review.flags.some((f) => f.id === "L2" && f.kind === "allegation_attribution"), "a third outlet is not the story's source");
 });
 
 test("C1e Filipino blocklist words are caught; the list lives in config", () => {

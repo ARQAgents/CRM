@@ -19,16 +19,20 @@ export function pickEpisode(pool, n, { maxPerTheme = 0, themes: taken = [], lead
   let relax = false;
   const free = (c) => !picks.includes(c) && !(c.topic && topics.has(c.topic)) && (relax || !capped(c));
   const take = (c) => { picks.push(c); if (c.topic) topics.add(c.topic); if (c.theme) themeN.set(c.theme, (themeN.get(c.theme) ?? 0) + 1); };
-  const fill = (region, k) => { for (const c of sorted) { if (k <= 0) break; if (c.region === region && free(c)) { take(c); k--; } } };
+  const fill = (region, k) => { for (const c of sorted) { if (k <= 0) break; if (c.region === region && free(c)) { take(c); k--; } } return k; };
   const q = quota(n);
   const forced = lead ? sorted.find((c) => c.id === lead) : null;
   if (forced) take(forced); // the lead story is in whatever else the caps do
-  fill("ph", q.ph - (forced?.region === "ph" ? 1 : 0));
+  // the PH half is kept before anything else: if the theme cap (the lead counts toward it) would cost a PH slot, the cap yields for PH
+  let phRelaxed = false;
+  const phLeft = fill("ph", q.ph - (forced?.region === "ph" ? 1 : 0));
+  if (phLeft > 0 && maxPerTheme > 0) { relax = true; phRelaxed = fill("ph", phLeft) < phLeft; relax = false; }
   fill("global", q.global - (forced?.region === "global" ? 1 : 0));
   // a short region spills into the other: best remaining candidates fill up to n
   for (const c of sorted) { if (picks.length >= n) break; if (free(c)) take(c); }
   let theme_relaxed = false;
   if (picks.length < n) { const had = picks.length; relax = true; for (const c of sorted) { if (picks.length >= n) break; if (free(c)) take(c); } theme_relaxed = picks.length > had; }
+  if (phRelaxed) theme_relaxed = true;
 
   let no_actionable = false;
   if (picks.length && !picks.some((c) => c.actionable)) {
