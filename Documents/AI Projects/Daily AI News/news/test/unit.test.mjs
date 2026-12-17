@@ -200,9 +200,13 @@ test("article: publisher RSS body rescues a blocked page; window cuts at paragra
   assert.equal(extractCandidates("<p>short</p>").candidates.length, 0);
 });
 
-test("gate: indirect PH qualifies (DICT fiber, power+data center); celebrity/BSP-only does not", () => {
+test("gate: PH needs real AI vocabulary (v6): data center/AI qualify; non-AI telco, regulator, celebrity, BSP-only do not", () => {
   const ph = (title, summary = "") => passesGate({ gate: "ph", title, summary }, topics).ok;
-  assert.ok(ph("DICT sets new fiber rule to speed up internet for Philippines telcos"));
+  assert.ok(!ph("DICT sets new fiber rule to speed up internet for Philippines telcos"), "non-AI regulator/telco story no longer passes on topic categories alone");
+  assert.ok(ph("DICT sets rules for AI chatbots used by Philippines telcos"));
+  // 2026-12-17 regression: a Philstar business story about Dito Telecommunity skipping loan interest got into the episode
+  assert.deepEqual(passesGate({ gate: "ph", title: "Dito Telecommunity to skip loan interest payments for bondholders", summary: "Dito Telecommunity, the third Philippine telco, said it will skip interest on its loans, the SEC and BSP were told. Fiber and 5G rollouts continue." }, topics), { ok: false, reason: "no_ai_terms" });
+  assert.equal(passesGate({ gate: "ph", title: "Globe automation of billing cuts costs in the Philippines", summary: "" }, topics).reason, "weak_ai_terms", "automation alone is not AI news");
   assert.ok(ph("Meralco sees data center demand lifting power load"));
   assert.ok(!ph("Actress spotted at Manila concert amid showbiz buzz"));
   assert.ok(!ph("BSP holds policy rate steady", "The Philippines central bank kept its rate unchanged."));

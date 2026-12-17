@@ -27,19 +27,39 @@ export function isMajorRelease(item, scoring, releases) {
 }
 
 // Item-level relevance gate. gate: none | ai | ph.
+// ph: a Philippine anchor AND real AI vocabulary. A PH business/telco/regulator story with no AI in it (2026-12-17: Dito skipping
+// loan interest) is not news for this show, so topic-category hits alone no longer pass. weak_ai_terms (automation...) do not count alone.
 export function passesGate(item, topics) {
   if (item.gate === "none") return { ok: true };
   const text = norm(`${item.title}. ${item.summary ?? ""}`);
   const ai = hits(text, topics.ai_terms);
   if (item.gate === "ai") return ai.length ? { ok: true } : { ok: false, reason: "no_ai_terms" };
-  const anchor = hits(text, topics.anchors).length > 0;
-  const cats = new Set();
-  for (const [c, terms] of Object.entries(topics.categories)) if (hits(text, terms).length) cats.add(c);
-  const catHits = Object.values(topics.categories).flatMap((terms) => hits(text, terms));
-  if (!anchor) return { ok: false, reason: "no_ph_anchor" };
-  if (!ai.length && new Set(catHits).size < 2) return { ok: false, reason: "weak_ph_topic" };
-  if (!ai.length && hits(text, topics.exclude).length) return { ok: false, reason: "excluded_topic" };
+  if (!hits(text, topics.anchors).length) return { ok: false, reason: "no_ph_anchor" };
+  if (!ai.length) return { ok: false, reason: "no_ai_terms" };
+  const weak = new Set(topics.weak_ai_terms ?? []);
+  if (ai.every((t) => weak.has(t))) return { ok: false, reason: "weak_ai_terms" };
   return { ok: true };
+}
+
+// Roundup / newsletter / digest articles bundle unrelated items; the writer would merge them into one incoherent story. Title only.
+const roundupRes = new WeakMap();
+export function isRoundup(item, scoring) {
+  const pats = scoring.roundup_patterns ?? [];
+  let res = roundupRes.get(scoring);
+  if (!res) roundupRes.set(scoring, res = pats.map((p) => new RegExp(p, "i")));
+  const title = norm(stripOutlet(String(item.title ?? "")));
+  return res.some((r) => r.test(title));
+}
+
+// Theme of a cluster: the scoring.themes keyword map; a title hit counts double, ties go to the first theme listed, no hit = null.
+export function themeOf(title, summary, scoring) {
+  const t = norm(title), all = norm(`${title}. ${summary ?? ""}`);
+  let best = null, bestN = 0;
+  for (const [name, terms] of Object.entries(scoring.themes ?? {})) {
+    const n = hits(all, terms).length + hits(t, terms).length;
+    if (n > bestN) { best = name; bestN = n; }
+  }
+  return best;
 }
 
 // Deterministic 0-100 score for a cluster (members already enriched).

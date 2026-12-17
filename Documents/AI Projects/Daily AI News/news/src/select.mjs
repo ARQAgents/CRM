@@ -6,20 +6,27 @@ export function quota(n) {
   return { ph, global: n - ph };
 }
 
-// pool: [{id, region, score, tier, newest, topic, actionable}]. Returns {picks, ph_gap, no_actionable}.
-// Constraints: region quota with spill-over, max one story per topic (company), at least one actionable.
-export function pickEpisode(pool, n) {
+// pool: [{id, region, score, tier, newest, topic, theme, actionable}]. Returns {picks, ph_gap, no_actionable, theme_relaxed}.
+// Constraints: region quota with spill-over, max one story per topic (company), at most opts.maxPerTheme per theme (opts.themes = themes
+// already taken, e.g. by the release slot), at least one actionable. A short pool relaxes the theme cap last rather than ship fewer stories.
+export function pickEpisode(pool, n, { maxPerTheme = 0, themes: taken = [] } = {}) {
   const sorted = [...pool].sort(rankCmp);
   const picks = [];
   const topics = new Set();
-  const free = (c) => !picks.includes(c) && !(c.topic && topics.has(c.topic));
-  const take = (c) => { picks.push(c); if (c.topic) topics.add(c.topic); };
+  const themeN = new Map();
+  for (const t of taken) if (t) themeN.set(t, (themeN.get(t) ?? 0) + 1);
+  const capped = (c) => maxPerTheme > 0 && c.theme && (themeN.get(c.theme) ?? 0) >= maxPerTheme;
+  let relax = false;
+  const free = (c) => !picks.includes(c) && !(c.topic && topics.has(c.topic)) && (relax || !capped(c));
+  const take = (c) => { picks.push(c); if (c.topic) topics.add(c.topic); if (c.theme) themeN.set(c.theme, (themeN.get(c.theme) ?? 0) + 1); };
   const fill = (region, k) => { for (const c of sorted) { if (k <= 0) break; if (c.region === region && free(c)) { take(c); k--; } } };
   const q = quota(n);
   fill("ph", q.ph);
   fill("global", q.global);
   // a short region spills into the other: best remaining candidates fill up to n
   for (const c of sorted) { if (picks.length >= n) break; if (free(c)) take(c); }
+  let theme_relaxed = false;
+  if (picks.length < n) { const had = picks.length; relax = true; for (const c of sorted) { if (picks.length >= n) break; if (free(c)) take(c); } theme_relaxed = picks.length > had; }
 
   let no_actionable = false;
   if (picks.length && !picks.some((c) => c.actionable)) {
@@ -30,5 +37,5 @@ export function pickEpisode(pool, n) {
       picks.splice(picks.indexOf(out), 1, alt);
     } else no_actionable = true;
   }
-  return { picks, ph_gap: !picks.some((c) => c.region === "ph"), no_actionable };
+  return { picks, ph_gap: !picks.some((c) => c.region === "ph"), no_actionable, theme_relaxed };
 }
