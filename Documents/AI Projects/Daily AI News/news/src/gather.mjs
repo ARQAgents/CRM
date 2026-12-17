@@ -214,7 +214,7 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
 
   // lead candidates: the top-ranked global stories (release pool included) get a second outlet's excerpt; the write stage picks the lead among them
   const leadCands = [...g.out, ...releaseRaw].sort((a, b) => rankCmp(a.c, b.c)).slice(0, sc.lead_second_max ?? 3);
-  for (const x of leadCands) { const sec = await fetchSecond(x, { net, domainsOf: x.c.id && poolIds.has(x.c.id) ? strictDomains : domainsOf, allowLdOf, log }); if (sec) seconds.set(x, sec); }
+  if (args.n >= 6) for (const x of leadCands) { const sec = await fetchSecond(x, { net, domainsOf: x.c.id && poolIds.has(x.c.id) ? strictDomains : domainsOf, allowLdOf, log }); if (sec) seconds.set(x, sec); }
   const releasePool = releaseRaw.map((x) => ({ ...toStory(x), release: true }));
 
   const shortlist = [], reserves = [];

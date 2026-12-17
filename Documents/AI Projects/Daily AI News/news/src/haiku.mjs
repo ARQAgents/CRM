@@ -3,20 +3,29 @@
 // Legal gates (config/legal.json): allegations need attribution + 2 independent sources, no private individuals, no verbatim copying,
 // every line's support is verified in code, and the story's main entity must also appear in the RSS title/description.
 import { buildContext, verifyField, verifyStory, countWords, LIMITS, figureFromQuote, fixTag } from "./verify.mjs";
-import { sanitize, norm } from "./text.mjs";
+import { sanitize, norm, scanWords } from "./text.mjs";
 import { LlmError } from "./llm/ollama.mjs";
 import { detectWireEvidence } from "./wire.mjs";
 import { splitSentences, writeSchema, rewriteSchema, REWRITE_SYSTEM, rewriteUser, checkSchema, WRITE_SYSTEM, writeUser, checkSystem, checkUser, newNonce, ASSERTER_RE } from "./llm/haiku-prompts.mjs";
-import { strongHits, weakHits, isAttributed, openerAttributed, isEvaluative, entitiesIn, personNames, hasRoleInSource, independentSources, sourceGrams, copyOverlap, supportCheck, rssCrossCheck, rssTitleOverlap, rssTextOf } from "./legal.mjs";
+import { strongHits, weakHits, isAttributed, openerAttributed, maskAttribution, nameIn, isEvaluative, entitiesIn, personNames, hasRoleInSource, independentSources, sourceGrams, copyOverlap, supportCheck, rssCrossCheck, rssTitleOverlap, rssTextOf } from "./legal.mjs";
 
 const citeIds = (cite, n) => [...new Set((Array.isArray(cite) ? cite : []).map((c) => /^S?(\d+)$/i.exec(String(c).trim())).filter(Boolean).map((m) => Number(m[1])).filter((i) => i >= 1 && i <= n))];
+
+// The second outlet's excerpt, if the writer can use it: at least 2 citable sentences, and not wire copy (a wire reprint adds no second voice
+// and would need its own wire credit). Shared with the write stage so a lead is only counted on text that is really used.
+export function acceptedSecond(c) {
+  if (!c.second?.text || !c.second.outlet) return null;
+  const outlet = sanitize(c.second.outlet), ss = splitSentences(c.second.text);
+  if (ss.length < 2 || detectWireEvidence(c.second.text, outlet)) return null;
+  return { outlet, ss, text: c.second.text };
+}
 
 // shape: "lead" (long story, may use a second outlet's excerpt c.second) | "brief" (3-4 sentences ending in a why-it-matters line) | null (uniform, as before).
 export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, shape = null }) {
   const title = sanitize(c.primary.title), outlet = sanitize(c.primary.outlet);
   const ss1 = splitSentences(c.window_text);
-  const sec2 = shape === "lead" && c.second ? splitSentences(c.second.text) : [];
-  const second = sec2.length >= 2 ? sanitize(c.second.outlet) : null; // a second excerpt too short to cite is ignored
+  const sec = shape === "lead" ? acceptedSecond(c) : null;
+  const sec2 = sec?.ss ?? [], second = sec?.outlet ?? null;
   const n1 = ss1.length;
   const window = second ? `${c.window_text}\n\n${c.second.text}` : c.window_text;
   const a = cfg.llm.anthropic, tags = cfg.templates.tags, legal = cfg.legal;
@@ -31,10 +40,14 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, sh
   const ctx = buildContext({ window, title, outlet }, cfg.stoplist);
   const schema = writeSchema(tags);
   const grams = sourceGrams(`${title}. ${window}`);
-  const exclude = new Set([...(outlet.match(/[\p{L}\p{N}]+/gu) ?? []), ...(second?.match(/[\p{L}\p{N}]+/gu) ?? []), ...(wire ?? "").split(/\s+/)].map(norm));
-  // an attribution names the outlet (or wire, or second outlet): the marker words, or an opener form such as "Per <outlet>," / "<outlet> reports that"
+  const noExclude = new Set();
+  // Outlet names are masked only where they sit in an attribution phrase; a company that is both outlet and subject (Microsoft on microsoft.com) stays an entity.
+  const mask = (t) => maskAttribution(t, [outlet, wire, second], legal);
+  const toks = (t) => norm(t).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  // names and numbers that only the second excerpt has: a line using one of them uses that outlet, whatever sentence ids the writer cited
+  const primaryWords = new Set(toks(c.window_text));
+  const secondOnly = new Set(second ? [...sec2.flatMap((x) => scanWords(sanitize(x)).filter((w) => w.kind === "cap" && !w.start).map((w) => w.norm)), ...sec2.flatMap((x) => toks(x).filter((w) => /\d/.test(w)))].filter((w) => !primaryWords.has(w) && !toks(second).includes(w)) : []); // the outlet's own name is not a fact  // an attribution names the outlet (or wire, or second outlet): the marker words, or an opener form such as "Per <outlet>," / "<outlet> reports that"
   const attributed = (t) => isAttributed(t, legal) || openerAttributed(t, [outlet, wire, second], legal);
-  const squash = (x) => norm(x).replace(/[^\p{L}\p{N}]+/gu, ""); // attribution names are not story subjects
   const sourceText = `${title}. ${window}`;
   let notes = [];
   const spentUsd = () => llm.spend?.summary().run_usd ?? 0;
@@ -50,7 +63,7 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, sh
         bad.get(id).reasons.push(reason);
       };
       const vopts = { noDigits: false, lenient: true, lang: args.lang };
-      const l1Attributed = attributed(d.sentences[0].text); // the attribution in line 1 ("According to <outlet>", "Per <outlet>", ...) covers the later script lines
+      const l1Attributed = openerAttributed(d.sentences[0].text, [outlet, wire], legal, { anchored: true }); // the attribution in line 1 ("According to <outlet>", "Per <outlet>", ...) covers the later script lines
       const all = [{ id: "H", field: "headline", text: d.headline, cite: [1] }, ...d.sentences.map((s) => ({ field: "script", ...s })), { id: "W", field: "why", text: d.why.text, cite: d.why.cite }];
       for (const l of all) {
         if (!l.text) flag(l.id, l.field, l.text, "code", "missing", "empty");
@@ -58,8 +71,19 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, sh
         if (LIMITS[l.field] && l.text.length > LIMITS[l.field]) flag(l.id, l.field, l.text, "code", "length", `too long (${l.text.length} chars, max ${LIMITS[l.field]})`);
         if (!l.cite.length) flag(l.id, l.field, l.text, "code", "cite", "cites no source sentence");
         const v = verdicts.get(l.id);
-        const ents = entitiesIn(l.text, ctx, legal, exclude);
+        const ents = entitiesIn(mask(l.text), ctx, legal, noExclude);
         const rec = { entities: ents };
+        // which outlet's sentences does the line use? the writer's cites, the checker's support ids, and names/numbers found only in the second excerpt
+        const ids = [...new Set([...l.cite, ...citeIds(v?.support ?? [], ss.length)])];
+        const usesSecond = !!second && (ids.some((i) => i > n1) || toks(l.text).some((w) => secondOnly.has(w)));
+        const usesPrimary = ids.some((i) => i <= n1);
+        if (usesSecond) rec.uses_second = true;
+        if (second && l.field !== "headline") {
+          const namesSecond = openerAttributed(l.text, [second], legal) || (isAttributed(l.text, legal) && nameIn(l.text, second));
+          if (usesSecond && !namesSecond) flag(l.id, l.field, l.text, "code", "second_attribution", `uses a fact from ${second}'s sentences without attributing it to ${second} ("according to ${second}", "${second} reports that", "Per ${second},")`);
+          else if (usesSecond && usesPrimary && l.id !== "L1" && !nameIn(l.text, outlet)) flag(l.id, l.field, l.text, "code", "second_attribution", `mixes facts from ${outlet} and ${second}; name both outlets in the line or split it`);
+          else if (!usesSecond && openerAttributed(l.text, [second], legal)) flag(l.id, l.field, l.text, "code", "attribution_outlet", `names ${second} as the source but the line only uses ${outlet}'s sentences`);
+        }
         if (!v) flag(l.id, l.field, l.text, "checker", "unchecked", "not checked");
         else if (v.verdict !== "supported") flag(l.id, l.field, l.text, "checker", v.verdict, v.reason);
         else {
@@ -67,10 +91,7 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, sh
           const sc = supportCheck(l.text, v.support ?? [], ss, { outlet, wire, stoplist: cfg.stoplist, title, fullCtx: ctx, opts: vopts });
           if (!sc.ok) flag(l.id, l.field, l.text, "code", "support", sc.reason);
           else Object.assign(rec, { support_ids: sc.ids.map((i) => `S${i}`), support: sc.text, ...(sc.warnings.length ? { support_warnings: sc.warnings } : {}) });
-          // a fact from the second outlet is never covered by line 1's attribution: the line itself must name that outlet
-        const fromSecond = second && l.cite.some((i) => i > n1);
-        if (fromSecond && !squash(l.text).includes(squash(second))) flag(l.id, l.field, l.text, "code", "second_attribution", `uses a fact from ${second}'s sentences without naming ${second} in the line`);
-        const asserter = String(v.asserter ?? "").trim();
+          const asserter = String(v.asserter ?? "").trim();
           if (!ASSERTER_RE.test(asserter)) flag(l.id, l.field, l.text, "checker", "asserter", "the checker did not say who asserts this");
           else {
             rec.asserter = asserter;
@@ -83,13 +104,15 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, sh
         const hits = strongHits(l.text, legal), weak = weakHits(l.text, legal);
         rec.allegation_words = hits;
         if (weak.length && ents.length) rec.weak_words = weak;
-        const persons = personNames(l.text, legal, exclude);
-        const storyAttributed = l1Attributed && l.field === "script" && l.id !== "L1" && !persons.length && !(second && l.cite.some((i) => i > n1)); // unless the line names a person as the wrongdoer
+        const persons = personNames(mask(l.text), legal, noExclude);
+        const storyAttributed = l1Attributed && l.field === "script" && l.id !== "L1" && !persons.length && !usesSecond; // unless the line names a person as the wrongdoer
         if (hits.length && ents.length && !attributed(l.text) && !storyAttributed) flag(l.id, l.field, l.text, "code", "allegation_attribution", `states "${hits[0]}" about ${ents[0]} without attribution; attribute it ("according to ...", "alleged", "reportedly") or leave it out`);
         rec.persons = persons.map((n) => ({ name: n, public: hasRoleInSource(n, sourceText, legal) }));
         for (const p of rec.persons) if (!p.public) flag(l.id, l.field, l.text, "code", "private_person", `names ${p.name}, who is not identified in the article as an official, executive or public figure; remove the name`);
         info.set(l.id, rec);
       }
+      // line 1 states the source up front: a recognised opener naming the outlet (or the wire form)
+      if (!wire && !l1Attributed) flag("L1", "script", d.sentences[0].text, "code", "attribution", `line 1 must start by naming ${outlet} as the source ("According to ${outlet}", "${outlet} reports that", "Per ${outlet},")`);
       if (wire && !d.sentences[0].text.toLowerCase().includes(wire.toLowerCase())) flag("L1", "script", d.sentences[0].text, "code", "attribution", `must credit the wire source ${wire} ("According to ${wire}, via ${outlet}")`);
     const words = countWords(d.sentences.map((s) => s.text).join(" "));
     return { bad, info, words, wordsHard: words < minW || words > maxW };
@@ -113,7 +136,7 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, sh
     if (d.sentences.length < 1) return fail("verify_failed", { error: "no sentences" });
 
     let ev = evaluate(d, verdicts, attempt);
-    const ctxf = () => ({ c, d, ss, second, ctx, title, outlet, cfg, args, bandTarget, tags, attempt, review, log, fail, info: ev.info, wire, exclude, sourceText });
+    const ctxf = () => ({ c, d, ss, second, ctx, title, outlet, cfg, args, bandTarget, tags, attempt, review, log, fail, info: ev.info, wire, sourceText });
     if (!ev.bad.size && !ev.wordsHard) return finish({ ...ctxf(), why: d.why.text, sentences: d.sentences });
 
     // Targeted repair: rewrite only the flagged lines (up to 2 rounds). Whole-story work only when the structure is broken:
@@ -174,7 +197,7 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, sh
 }
 
 // Final gate: the code verifier on the assembled story, the legal gates, then build the story object.
-function finish({ c, d, why, sentences, ss, second, ctx, title, outlet, cfg, args, bandTarget, tags, attempt, review, log, fail, info, wire, exclude, sourceText, whyIsTemplate = false }) {
+function finish({ c, d, why, sentences, ss, second, ctx, title, outlet, cfg, args, bandTarget, tags, attempt, review, log, fail, info, wire, sourceText, whyIsTemplate = false }) {
   const legal = cfg.legal;
   const cited = [...new Set([...sentences.flatMap((s) => s.cite), ...(whyIsTemplate ? [] : d.why.cite)])].sort((x, y) => x - y).map((i) => ss[i - 1]);
   const s = { tag: fixTag(d.tag, `${title}. ${cited.join(" ")}`, cfg.templates.tag_info), headline: d.headline, script: sentences.map((x) => x.text).join(" "), why };
@@ -211,7 +234,7 @@ function finish({ c, d, why, sentences, ss, second, ctx, title, outlet, cfg, arg
 
   const figQuote = sentences.flatMap((x) => x.cite).map((i) => ss[i - 1]).find((q) => figureFromQuote(q));
   const figure = figQuote ? figureFromQuote(figQuote) : null;
-  const used = second && sentences.some((x) => x.cite.some((i) => i > splitSentences(c.window_text).length)) ? [second] : []; // a second outlet is credited only when a kept line uses it
+  const used = second && lines.some((l) => l.uses_second) ? [second] : []; // a second outlet is credited only when a kept line (script or why) uses it
   const others = [...new Set([...used, ...c.members.filter((m) => m.tier < 3 && m.outlet !== outlet).map((m) => m.outlet)])];
   const people = lines.flatMap((l) => l.persons ?? []);
   const named = [...new Map([...storyEntities.map((n) => [n, { name: n, kind: "entity", public: null }]), ...people.map((p) => [p.name, { name: p.name, kind: "person", public: p.public }])]).values()];

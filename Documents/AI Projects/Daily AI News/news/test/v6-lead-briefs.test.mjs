@@ -13,7 +13,10 @@ import { writeStage } from "../src/write.mjs";
 import { wordsFor } from "../src/assemble.mjs";
 import { isRoundup, themeOf, passesGate } from "../src/score.mjs";
 import { pickEpisode } from "../src/select.mjs";
-import { openerAttributed } from "../src/legal.mjs";
+import { openerAttributed, maskAttribution, nameIn, entitiesIn } from "../src/legal.mjs";
+import { buildContext } from "../src/verify.mjs";
+import { acceptedSecond } from "../src/haiku.mjs";
+import { main } from "../src/cli.mjs";
 import { WRITE_SYSTEM, openerFor } from "../src/llm/haiku-prompts.mjs";
 import { buildCut } from "../src/gate/subset.mjs";
 import { validateEpisode } from "../../video/validate.mjs";
@@ -28,7 +31,7 @@ const quietLog = { warn() {}, info() {} };
 // ---------- AI gate, roundups, themes ----------
 test("roundup titles are skipped; ordinary titles are not", () => {
   const r = (t) => isRoundup({ title: t }, cfg.scoring);
-  for (const t of ["AI roundup: five things from this week", "This week in AI: agents, chips and a lawsuit", "The Download newsletter: Dec 16", "Weekly AI news recap - Rappler", "Daily digest: AI in the Philippines", "AI news in brief - Philstar", "5 stories you need to read today"]) assert.ok(r(t), t);
+  for (const t of ["AI roundup: five things from this week", "This week in AI: agents, chips and a lawsuit", "The Download newsletter: Dec 16", "Weekly AI news recap - Rappler", "Daily digest: AI in the Philippines", "The Download: agents, chips and a lawsuit", "AI news in brief - Philstar", "5 stories you need to read today"]) assert.ok(r(t), t);
   for (const t of ["Anthropic launches Claude for Philippine banks", "OpenAI cuts API prices by half", "DICT weighs a rule on AI chatbots - Rappler"]) assert.ok(!r(t), t);
 });
 
@@ -127,8 +130,8 @@ test("lead shape with a second outlet: second outlet is named in the lines that 
   answer(fake, [
     ["Per Rappler, Acme AI launched Agent Builder, a tool for building support agents without code, on Tuesday.", 1],
     ["The tool costs 20 dollars per month for each workspace, the company said.", 2],
-    ["The Decoder adds that analysts told it the price undercuts rival tools by half.", 7],
-    ["More than 5000 small businesses joined the waitlist during the beta.", 3],
+    ["According to The Decoder, analysts said the price undercuts rival tools by half.", 7],
+    ["Over 5000 small firms signed up for the beta.", 3],
   ]);
   const r = await run(fake, mkStory({ second: { outlet: "The Decoder", url: "https://decoder.test/a", title: "Agent Builder undercuts rivals", text: SECOND } }), { shape: "lead", bandTarget: 45 });
   assert.ok(r.ok, JSON.stringify(r.detail ?? r.review.flags));
@@ -145,7 +148,7 @@ test("lead with a second outlet: a line that uses its sentences without naming i
     ["According to Rappler, Acme AI launched Agent Builder, a tool for building support agents without code, on Tuesday.", 1],
     ["The tool costs 20 dollars per month for each workspace, the company said.", 2],
     ["Analysts say the price undercuts rival tools by half.", 7], // second outlet's fact, outlet not named
-    ["More than 5000 small businesses joined the waitlist during the beta.", 3],
+    ["Over 5000 small firms signed up for the beta.", 3],
   ]);
   const r = await run(fake, mkStory({ second: { outlet: "The Decoder", url: "https://decoder.test/a", title: "Agent Builder undercuts rivals", text: SECOND } }), { shape: "lead", bandTarget: 45 });
   assert.ok(r.review.flags.some((f) => f.kind === "second_attribution" && f.id === "L3"), JSON.stringify(r.review.flags));
@@ -170,14 +173,14 @@ const mkPool = (id, region, score, o = {}) => ({
   text_status: "ok", window_text: longText(id),
   ledger: { canonical_urls: [`https://${id}.test/a`], title_norm: `${id} headline`, entities: [id], numbers: [], outlets: [`${id}News`] }, ...o,
 });
-async function runStage({ shortlist, reserves = [], release = [], failIds = [], n = 6 }) {
+async function runStage({ shortlist, reserves = [], release = [], failIds = [], failLeadIds = [], n = 6 }) {
   const dir = mkdtempSync(join(tmpdir(), "v6w-"));
   const out = join(dir, "out"); mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "gather.json"), JSON.stringify({ run_id: "r1", date: DATE, now: "2026-12-17T00:00:00Z", shortlist, reserves, release_pool: release.map((r) => ({ ...r, release: true })) }));
   const calls = [];
   const storyFn = async (c, { bandTarget, shape }) => {
     calls.push({ id: c.id, bandTarget, shape });
-    if (failIds.includes(c.id)) return { ok: false, reason: "verify_failed", detail: {} };
+    if (failIds.includes(c.id) || (shape === "lead" && failLeadIds.includes(c.id))) return { ok: false, reason: "verify_failed", detail: {} };
     const w = shape === "lead" ? 200 : bandTarget;
     return { ok: true, story: { id: c.id, region: c.region, tag: "AI TOOLS", headline: `${c.id} headline`, script: Array.from({ length: w }, (_, k) => `w${k}`).join(" "), why: "Why it matters.", sources: [c.primary.outlet], actionable: true, claims: [], regenerated: false } };
   };
@@ -272,4 +275,149 @@ test("cut: the human drops the lead, the rest stay as written (no rewrite), the 
   assert.ok(cut.words.total >= 150);
   const keepLead = buildCut({ ...inp, approvedIds: d.ids.slice(0, 3) });
   assert.equal(keepLead.episode.stories[0].headline, inp.episode.stories[0].headline);
+});
+
+// ---------- review fixes (Queenie Q*, Red R*) ----------
+const SEC = { outlet: "The Decoder", url: "https://decoder.test/a", title: "Agent Builder undercuts rivals", text: SECOND };
+const L1_OK = ["According to Rappler, Acme AI launched Agent Builder, a tool for building support agents without code, on Tuesday.", 1];
+const WHY = ["Pricing is 20 dollars monthly per workspace.", 2];
+const lead = (fake, lines, why = WHY, c = {}) => { answer(fake, lines, why); return run(fake, mkStory({ second: SEC, ...c }), { shape: "lead", bandTarget: 45 }); };
+const kinds = (r) => r.review.flags.map((f) => `${f.id}:${f.kind}`);
+
+test("R1: an outlet that is also the story's subject (Microsoft on its own blog) stays an entity; only the attribution phrase is masked", () => {
+  const ctx = buildContext({ window: "Microsoft launched a tool.", title: "t", outlet: "Microsoft" }, cfg.stoplist);
+  const text = "According to Microsoft, Microsoft committed fraud against customers.";
+  assert.equal(maskAttribution(text, ["Microsoft"], cfg.legal).includes("According"), false);
+  assert.ok(entitiesIn(maskAttribution(text, ["Microsoft"], cfg.legal), ctx, cfg.legal, new Set()).includes("Microsoft"));
+  assert.ok(maskAttribution("According to Reuters, via Rappler, DICT acted.", ["Rappler", "Reuters"], cfg.legal).includes("DICT"));
+});
+
+test("R1: an unattributed evaluative line about a company outlet's own story is flagged", async () => {
+  const fake = fakeAnthropic();
+  fake.state.asserter = ({ id }) => (id === "L2" ? "unattributed" : "reporter");
+  const lines = [["According to Microsoft, Microsoft launched Agent Builder, a tool for building support agents without code, on Tuesday.", 1], ["Many shops see Microsoft as the best option, with a price of 20 dollars per month for each workspace.", 2], ["Over 5000 small firms signed up for the beta.", 3]];
+  answer(fake, lines);
+  const r = await run(fake, mkStory({ window_text: PRIMARY.replaceAll("Acme AI", "Microsoft"), primary: { title: "Microsoft launches Agent Builder", outlet: "Microsoft" } }), { shape: "brief", bandTarget: 40 });
+  assert.ok(kinds(r).includes("L2:unattributed_evaluative"), kinds(r).join());
+});
+
+test("R2/Q2: an opener naming the second outlet over the primary's facts fails", async () => {
+  const r = await lead(fakeAnthropic(), [L1_OK, ["Per The Decoder, pricing is 20 dollars monthly per workspace, the company said.", 2], ["Over 5000 small firms signed up for the beta.", 3]]);
+  assert.ok(kinds(r).includes("L2:attribution_outlet"), kinds(r).join());
+});
+
+test("R2: second-outlet use is found from the checker's support ids and from names/numbers only the second excerpt has, not just the writer's cite", async () => {
+  const fake = fakeAnthropic();
+  fake.state.check = ({ id }) => (id === "L2" ? { verdict: "supported", reason: "", support: ["S2", "S7"] } : null);
+  const r = await lead(fake, [L1_OK, ["The tool costs 20 dollars per month for each workspace, and analysts said it undercuts rival tools by half.", 2], ["Over 5000 small firms signed up for the beta.", 3]]);
+  assert.ok(kinds(r).includes("L2:second_attribution"), "checker support spans the second outlet: mixed line must name both: " + kinds(r).join());
+  const r2 = await lead(fakeAnthropic(), [L1_OK, ["The tool costs 20 dollars per month for each workspace.", 2], ["A comparable plan from a rival costs 40 dollars per month.", 3]]);
+  assert.ok(kinds(r2).includes("L3:second_attribution"), "a number only the second excerpt has: " + kinds(r2).join());
+});
+
+test("R3: the second outlet's name is matched as a whole word (Meta is not metadata, AP is not happened)", () => {
+  assert.equal(nameIn("The metadata leak was big", "Meta"), false);
+  assert.equal(nameIn("The company happened to fail", "AP"), false);
+  assert.ok(nameIn("Per Meta, the tool shipped", "Meta") && nameIn("according to AP, it shipped", "AP"));
+});
+
+test("R3: a bare mention of the second outlet without an attribution shape does not satisfy the check", async () => {
+  const r = await lead(fakeAnthropic(), [L1_OK, ["The tool costs 20 dollars per month for each workspace, the company said.", 2], ["The Decoder is a site where analysts said the price undercuts rival tools by half.", 7], ["Over 5000 small firms signed up for the beta.", 3]]);
+  assert.ok(!kinds(r).includes("L3:second_attribution"), "marker word plus the name in the line is accepted: " + kinds(r).join());
+  const r2 = await lead(fakeAnthropic(), [L1_OK, ["Rival tools cost twice as much, The Decoder.", 7], ["The tool costs 20 dollars per month for each workspace, the company said.", 2], ["Over 5000 small firms signed up for the beta.", 3]]);
+  assert.ok(kinds(r2).includes("L2:second_attribution"), kinds(r2).join());
+});
+
+test("R4: a wire reprint as the second excerpt is not used", async () => {
+  const wire = { ...SEC, text: "MANILA (Reuters) - Analysts told the outlet the price undercuts rival tools by half. Beta Labs charges 40 dollars per month for a comparable plan, the analysts noted." };
+  assert.equal(acceptedSecond({ second: wire }), null);
+  assert.ok(acceptedSecond({ second: SEC }));
+  const fake = fakeAnthropic();
+  await run(fake, mkStory({ second: wire }), { shape: "lead" });
+  assert.doesNotMatch(fake.state.calls[0].system, /Two outlets/);
+});
+
+test("R5/Q10: a one-sentence second excerpt is ignored and does not make a thin story eligible to lead", async () => {
+  assert.equal(acceptedSecond({ second: { ...SEC, text: "Just one long enough sentence appears in this excerpt here" } }), null);
+  const p = pool6();
+  p[0] = mkPool("g1", "global", 90, { window_text: longText("g1").slice(0, 1000), second: { outlet: "X", url: "https://x.test", title: "t", text: "One single sentence that is long enough to count as text but is only one sentence ".repeat(8) } });
+  const r = await runStage({ shortlist: p.slice(0, 5), reserves: p.slice(5) });
+  assert.equal(r.writeLog.lead, "g2");
+});
+
+test("R6: lead parts 3 and 4 are sourced like everything else", () => {
+  const sys = WRITE_SYSTEM({ lang: "en", outlet: "Rappler", wire: null, lo: 176, hi: 224, shape: "lead" });
+  assert.doesNotMatch(sys, /follow directly/);
+  assert.match(sys, /Parts 3 and 4 are sourced like everything else/);
+});
+
+test("Q3: the second outlet is credited when only the why line uses it", async () => {
+  const r = await lead(fakeAnthropic(), [L1_OK, ["The tool costs 20 dollars per month for each workspace, the company said.", 2], ["Over 5000 small firms signed up for the beta.", 3]], ["According to The Decoder, analysts said it undercuts rivals.", 7]);
+  assert.ok(r.ok, JSON.stringify(r.detail ?? kinds(r)));
+  assert.deepEqual(r.story.sources, ["Rappler", "The Decoder"]);
+});
+
+test("Q4/R8: line 1 must open by naming the primary outlet, at the start of the line", async () => {
+  const bare = await run(fakeAnthropic(), mkStory(), {});
+  assert.ok(bare.ok);
+  const fake = fakeAnthropic();
+  answer(fake, [["Acme AI launched Agent Builder, a tool for building support agents without code, on Tuesday.", 1], ["The tool costs 20 dollars per month for each workspace, the company said.", 2], ["Over 5000 small firms signed up for the beta.", 3]]);
+  const r = await run(fake, mkStory(), { bandTarget: 40 });
+  assert.ok(kinds(r).includes("L1:attribution"), kinds(r).join());
+  const f2 = fakeAnthropic();
+  answer(f2, [["Per Inquirer, Acme AI launched Agent Builder, a tool for building support agents without code, on Tuesday.", 1], ["The tool costs 20 dollars per month for each workspace, the company said.", 2], ["Over 5000 small firms signed up for the beta.", 3]]);
+  assert.ok(kinds(await run(f2, mkStory(), { bandTarget: 40 })).includes("L1:attribution"), "wrong outlet");
+  const f3 = fakeAnthropic();
+  answer(f3, [["Acme AI launched Agent Builder, a tool for building support agents without code, on Tuesday, according to Rappler.", 1], ["The tool costs 20 dollars per month for each workspace, the company said.", 2], ["Over 5000 small firms signed up for the beta.", 3]]);
+  assert.ok(kinds(await run(f3, mkStory(), { bandTarget: 40 })).includes("L1:attribution"), "attribution at the end of the line does not count for line 1");
+  assert.ok(openerAttributed("Per Rappler, x happened", ["Rappler"], cfg.legal, { anchored: true }) && !openerAttributed("It happened, per Rappler", ["Rappler"], cfg.legal, { anchored: true }));
+});
+
+test("Q5: roundup patterns do not drop ordinary stories", () => {
+  for (const t of ["Reader's Digest names AI tool of the year", "Anthropic's weekly update adds Claude memory", "Substack newsletter platform adds AI writing tools", "Newsletter subscribers hit by AI scam"]) assert.ok(!isRoundup({ title: t }, cfg.scoring), t);
+  for (const t of ["This week in AI: agents", "AI news in brief", "Week in review: OpenAI and Google", "Weekly AI news recap"]) assert.ok(isRoundup({ title: t }, cfg.scoring), t);
+});
+
+test("Q6: n<=5 is unchanged: no theme cap, no second-outlet fetch", async () => {
+  const same = (id, s) => mkPool(id, "global", s, { theme: "cybersecurity" });
+  const p = [same("g1", 90), same("g2", 85), same("g3", 80), same("g4", 70), mkPool("p1", "ph", 60), mkPool("p2", "ph", 50)];
+  const r = await runStage({ shortlist: p.slice(0, 5), reserves: p.slice(5), n: 4 });
+  assert.equal(r.episode.stories.filter((s) => /^g/.test(s.headline)).length, 2); // 2+2 quota, all cyber: not capped
+  const dir = mkdtempSync(join(tmpdir(), "v6g-"));
+  const gather = async (n) => {
+    await main(["gather", "--from-fixtures", "--now", "2026-12-05T21:00:00Z", "--date", "2026-12-06", "--out-dir", join(dir, "out" + n), "--data-dir", join(dir, "data" + n), "--n", String(n), "--dry-run"], { quiet: true, env: {} });
+    const g = JSON.parse(readFileSync(join(dir, "out" + n, "2026-12-06-dry", "gather.json"), "utf8"));
+    return [...g.shortlist, ...g.reserves].some((s) => s.second);
+  };
+  assert.equal(await gather(4), false);
+  assert.equal(await gather(6), true);
+});
+
+test("Q7: theme keywords do not fire on Bill Gates, press release, privacy policy", () => {
+  const t = (title) => themeOf(title, "", cfg.scoring);
+  assert.notEqual(t("Bill Gates says AI will change schools"), "regulation_legal");
+  assert.notEqual(t("Acme press release on quarterly earnings"), "model_release");
+  assert.notEqual(t("Acme updates its privacy policy"), "regulation_legal");
+  assert.equal(t("Senate bill passes to regulate AI chatbots"), "regulation_legal");
+});
+
+test("Q1: the lead is forced into the picks, so the theme cap and the one-per-topic rule cannot leave the episode without one", async () => {
+  const CY = "cybersecurity";
+  const p = [mkPool("g1", "global", 90, { theme: CY }), mkPool("g2", "global", 85), mkPool("g3", "global", 80), mkPool("p1", "ph", 60, { theme: CY }), mkPool("p2", "ph", 50, { theme: CY }), mkPool("p3", "ph", 40), mkPool("g4", "global", 30), mkPool("g5", "global", 20)];
+  const r = await runStage({ shortlist: p.slice(0, 5), reserves: p.slice(5) });
+  assert.equal(r.writeLog.lead, "g1");
+  assert.equal(r.episode.stories[0].headline, "g1 headline");
+  assert.equal(r.episode.stories.length, 6);
+  assert.ok(r.meta.words.total >= wordsFor(6).min);
+  const sel = pickEpisode([{ id: "g1", region: "global", score: 90, tier: 2, newest: 1, topic: "acme", theme: CY }, { id: "p1", region: "ph", score: 80, tier: 2, newest: 1, topic: "acme", theme: CY }, { id: "g2", region: "global", score: 70, tier: 2, newest: 1, topic: "b" }], 2, { maxPerTheme: 1, lead: "g1" });
+  assert.ok(sel.picks.some((c) => c.id === "g1"));
+});
+
+test("R7: a lead that fails verification is retried once as a brief, and the next story leads", async () => {
+  const p = pool6();
+  const r = await runStage({ shortlist: p.slice(0, 5), reserves: p.slice(5), failLeadIds: ["g1"] });
+  assert.deepEqual(r.calls.filter((c) => c.id === "g1").map((c) => c.shape), ["lead", "brief"]);
+  assert.equal(r.writeLog.lead, "g2");
+  assert.ok(r.episode.stories.some((s) => s.headline === "g1 headline"), "g1 survives as a brief");
+  assert.equal(r.episode.stories[0].headline, "g2 headline");
 });
