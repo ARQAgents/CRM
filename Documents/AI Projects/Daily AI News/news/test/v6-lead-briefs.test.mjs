@@ -846,3 +846,22 @@ test("V5: a failed Anthropic call reports HTTP status, error type and elapsed ms
   const to = Object.assign(new Error("Request timed out."), { name: "APIConnectionTimeoutError" });
   await assert.rejects(mk(to).parse({ system: "s", user: "u", schema: z.object({ a: z.string() }), effort: "medium", kind: "write" }), (e) => e.kind === "timeout" && /\(APIConnectionTimeoutError\) after \d+ ms/.test(e.message));
 });
+
+test("V7: cost guard: at most 2 lead attempts per run; after that no promotion and no rewrite of briefs; total calls stay bounded when every lead fails", async () => {
+  const fake = fakeAnthropic();
+  const spend = createSpend({ path: join(mkdtempSync(join(tmpdir(), "v6l-")), "s.json"), capUsd: 1, runCapUsd: 1, phpPerUsd: 58, date: DATE, runId: "t" });
+  const llm = createAnthropicClient({ cfg: cfg.llm, env: {}, spend, sdk: fake.sdk });
+  const dir = mkdtempSync(join(tmpdir(), "v6x-")), out = join(dir, "out"); mkdirSync(out, { recursive: true });
+  const p = poolReal();
+  writeFileSync(join(out, "gather.json"), JSON.stringify({ run_id: "r1", date: DATE, now: "2026-12-17T00:00:00Z", shortlist: p.slice(0, 5), reserves: p.slice(5), release_pool: [] }));
+  const log = createLog({ quiet: true });
+  try { await writeStage({ cfg, args: { date: DATE, lang: "en", n: 6, dryRun: true, force: false, forcePublished: false }, log, paths: { outDir: out, ledger: join(dir, "l.jsonl"), releaseBacklog: join(dir, "rb.json") }, llm }); } catch (e) { void e; }
+  const w = JSON.parse(readFileSync(join(out, "run.log.json"), "utf8")).write;
+  assert.equal(w.stories.filter((s) => s.lead_failed).length, 2, "exactly 2 stories were tried as the lead: " + JSON.stringify(w.stories.map((s) => [s.id, s.role, s.calls, !!s.lead_failed])));
+  assert.ok(log.warnings.some((m) => /^no lead: 2 lead attempts failed/.test(m)), log.warnings.join("|"));
+  // 2 failed lead attempts (write+check, regenerate: 4 calls; plus the retry as a story: 2) + 6 stories x 2 calls
+  const LEAD = 6, BRIEF = 2;
+  assert.ok(spend.count <= 2 * LEAD + 6 * BRIEF, `total calls ${spend.count} (bound ${2 * LEAD + 6 * BRIEF}): ${JSON.stringify(w.stories.map((s) => [s.id, s.role, s.calls]))}`);
+  assert.equal(spend.count, fake.state.calls.length);
+  assert.ok(w.stories.filter((s) => !s.lead_failed).every((s) => s.calls <= 2), "stories that were never leads cost one write + one check: " + JSON.stringify(w.stories.map((s) => [s.id, s.calls])));
+});
