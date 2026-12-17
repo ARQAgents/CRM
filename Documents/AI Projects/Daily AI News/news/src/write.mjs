@@ -18,6 +18,7 @@ import { processStoryHaiku, acceptedSecond } from "./haiku.mjs";
 const FIXED_NON_STORY_WORDS = 60;
 // v6 format (Haiku, n >= 6): one lead of ~LEAD_WORDS and briefs of BRIEF_MIN-BRIEF_MAX words that fill the rest of the episode band.
 const LEAD_WORDS = 200, BRIEF_MIN = 55, BRIEF_MAX = 70;
+const MAX_LEAD_ATTEMPTS = 2; // cost guard: at most 2 stories are ever tried as the lead per run; after that no lead, everything else is written uniform
 const LEAD_MIN_CHARS = 1500; // source text (both outlets) a lead needs; a thinner article cannot carry 200 sourced words
 
 // Refuse BEFORE anything is written: a finished episode for this date needs --force (and --force-published if it was published).
@@ -140,8 +141,12 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
   // Recomputed whenever a drop changes who is on top; a story written for the wrong role is rewritten (rare, one extra Haiku call).
   const canLead = (c) => c.window_text.length + (acceptedSecond(c)?.text.length ?? 0) >= LEAD_MIN_CHARS; // only a second excerpt the writer will really use counts
   const failedLead = new Set(); // failed as the lead: retried once as a brief, never the lead again
+  const leadTried = new Set(); // stories that were written as the lead (each counts as one attempt)
+  const leadCapped = () => leadTried.size >= MAX_LEAD_ATTEMPTS;
   const leadId = () => {
     if (!tiered) return null;
+    // attempts used up: no new promotion; a lead that already succeeded stays
+    if (leadCapped()) return [...results].find(([, r]) => r.ok && r.role === "lead")?.[0] ?? null;
     const relC = relPool.find((c) => results.get(c.id)?.ok !== false && !failedLead.has(c.id));
     const regs = pool.filter((c) => c.region === "global" && results.get(c.id)?.ok !== false && !failedLead.has(c.id) && !(relC && ((c.topic && c.topic === relC.topic) || overlaps(c, relC))));
     return [...(relC ? [relC] : []), ...regs].filter(canLead).sort(rankCmp)[0]?.id ?? null;
@@ -149,20 +154,27 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
   const roleOf = (id, lid) => (!tiered || lid === null ? "uniform" : id === lid ? "lead" : "brief");
   const optsFor = (id) => {
     const role = roleOf(id, leadId());
-    return { role, bandTarget: role === "lead" ? targets.lead : role === "brief" ? targets.brief : targets.uniform, ...(role === "uniform" ? {} : { shape: role }) };
+    return { role, bandTarget: role === "lead" ? targets.lead : role === "brief" ? targets.brief : tiered ? uniformTarget() : targets.uniform, ...(role === "uniform" ? {} : { shape: role }) };
+  };
+  // no-lead fallback inside a tiered run: stories already written as briefs stay short, so the rest are written longer to keep the episode in its band
+  const uniformTarget = () => {
+    const room = (wordsFor(args.n).min + wordsFor(args.n).max) / 2 - FIXED_NON_STORY_WORDS;
+    const wb = [...results].filter(([, r]) => r.ok && r.role === "brief").length;
+    return Math.min(110, Math.max(targets.uniform, Math.round((room - targets.brief * wb) / Math.max(1, args.n - wb))));
   };
   const calls = () => llm.spend?.count ?? 0; // in-memory counter: every reserved call, failed ones included
   const leadAttempts = new Map(); // a story that failed as the lead keeps what happened (its later result replaces the review)
   const callsById = new Map(); // per story, across rewrites (a story re-written for a new role keeps its earlier calls)
   const writeOne = async (c) => {
     let o = optsFor(c.id);
+    if (o.role === "lead") leadTried.add(c.id);
     const c0 = calls();
     let r = { ...(await story(c, { llm, cfg, args, log, bandTarget: o.bandTarget, shape: o.shape })), role: o.role };
     // a lead that fails verification is retried once as a brief (the next story is promoted to lead); transport/spend failures are not retried
     if (o.role === "lead" && !r.ok && r.reason === "verify_failed") {
       failedLead.add(c.id);
       leadAttempts.set(c.id, { outcome: r.reason, flags: [...new Set((r.review?.flags ?? []).map((f) => f.kind))], actions: (r.review?.actions ?? []).map((a) => a.action) });
-      log.warn(`lead ${c.id} failed verification; retrying it as a brief`);
+      log.warn(`lead ${c.id} failed verification; retrying it as a ${leadCapped() ? "uniform story (no lead: 2 lead attempts failed)" : "brief"}`);
       o = optsFor(c.id);
       r = { ...(await story(c, { llm, cfg, args, log, bandTarget: o.bandTarget, shape: o.shape })), role: o.role, lead_failed: true };
     }
@@ -172,7 +184,10 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
   // results written for a role the story no longer has (the lead was dropped, the next story moved up) are discarded and rewritten
   const dropStaleRoles = () => {
     let any = false;
-    for (const [id, r] of [...results]) if (r.ok && r.role !== roleOf(id, leadId())) { results.delete(id); any = true; }
+    for (const [id, r] of [...results]) {
+      if (leadCapped() && r.role === "brief") continue; // cap reached: a story already written as a brief is never rewritten just to promote it
+      if (r.ok && r.role !== roleOf(id, leadId())) { results.delete(id); any = true; }
+    }
     return any;
   };
   const writeRelease = async () => {
@@ -246,7 +261,7 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
   const stories = [...(rel ? [rel] : []), ...sel.picks.map((c) => results.get(c.id).story)];
   const lid = stories.some((s) => s.id === leadId()) ? leadId() : null;
   if (lid) stories.sort((a, b) => (b.id === lid) - (a.id === lid)); // the lead opens the episode (stable: the rest keep their order)
-  if (tiered && !lid) log.warn("no lead: no eligible story (a lead needs >= 1500 chars of source text); every story is written at the uniform length");
+  if (tiered && !lid) log.warn(leadCapped() ? "no lead: 2 lead attempts failed; the rest of the episode was written uniform" : "no lead: no eligible story (a lead needs >= 1500 chars of source text); every story is written at the uniform length");
   const outcomes = outcomeRows(new Set(stories.map((s) => s.id)));
   const writeLog = { stories: outcomes, model: llm.model, n_target: args.n, release: rel ? rel.id : null, lead: lid, band_target_words: tiered && lid ? targets.brief : targets.uniform, ...(tiered && lid ? { lead_target_words: targets.lead } : {}), theme_relaxed: sel.theme_relaxed === true, picked: stories.length, ph_gap: sel.ph_gap, no_actionable: sel.no_actionable, verify_failures: drops.filter((d) => d.reason === "verify_failed").length, drops,
     review: [...results].filter(([, r]) => r.review).map(([id, r]) => ({ id, title: byId.get(id).primary.title, outcome: r.ok ? "kept" : r.reason, ...r.review })),
