@@ -65,7 +65,9 @@ export function createSpend({ path, capUsd, runCapUsd, phpPerUsd, date, runId = 
   };
   const mine = (entries) => entries.filter((e) => e.proc === proc);
 
+  let reserved = 0; // in-memory count of calls reserved by this process (failed ones are booked too); the per-story call counts read it
   return {
+    get count() { return reserved; },
     setRun(id) { run = id; },
     // Books `estUsd` (the call's worst case) or throws ExitError(SPEND_CAP). Returns the ticket to settle with record().
     reserve(estUsd) {
@@ -79,6 +81,7 @@ export function createSpend({ path, capUsd, runCapUsd, phpPerUsd, date, runId = 
         entries.push({ ts: new Date().toISOString(), date, run_id: run, proc, ticket, pending: true, kind: "reserved", usd: round6(estUsd) });
         save(entries);
         open.push(ticket);
+        reserved++;
         return ticket;
       });
     },

@@ -717,9 +717,72 @@ test("P4: hyphenated capitalized names are one name word", () => {
 });
 
 // ---------- v6.1 (first real-Haiku dry run) ----------
-test("V1: listicles are roundups (never a lead: they are skipped); ordinary numbered titles stay", () => {
-  for (const t of ["These 10 charts show what changed in AI in 2026", "7 ways AI changed banking this year", "AI in 12 charts", "AI year in review", "The biggest AI stories of 2026", "5 takeaways from the OpenAI keynote", "10 predictions for AI in the Philippines"]) assert.ok(isRoundup({ title: t }, cfg.scoring), t);
-  for (const t of ["OpenAI ships 3 new models", "10 years after AlphaGo, DeepMind unveils a new agent", "Nvidia stock jumps 5 percent on chip demand", "Anthropic cuts API prices by 40 percent", "Meralco sees 2 data centers lifting power load"]) assert.ok(!isRoundup({ title: t }, cfg.scoring), t);
+test("V1: only clearly multi-item recaps at the title start are roundups; single-subject explainers stay", () => {
+  for (const x of ["These 10 charts show what changed in AI in 2026", "Here are ten AI stories that defined 2026", "The 5 biggest AI stories of 2026", "These five takeaways from the OpenAI keynote", "AI year in review: agents, chips and lawsuits", "2026 year in review"]) assert.ok(isRoundup({ title: x }, cfg.scoring), x);
+  for (const x of ["The 3 ways OpenAI's new model changes coding", "Here's 3 ways Anthropic is changing Claude Code", "The 2 key ways Meta's Llama 5 differs", "Nvidia revenue jumps in 3 charts", "Ten ways AI is changing healthcare", "Google's year in review feature gets Gemini", "Nvidia's fiscal year in review shows record AI demand", "OpenAI ships 3 new models", "10 years after AlphaGo, DeepMind unveils a new agent"]) assert.ok(!isRoundup({ title: x }, cfg.scoring), x);
+  assert.ok(isRoundup({ title: "Spotify's year in review: what 2026 sounded like" }, cfg.scoring));
+});
+
+// windows the real writer can split into sentences (each one starts with a capital)
+const prose = (id) => Array.from({ length: 26 }, (_, i) => `Item ${id} number ${i + 1} describes a development at some length for the test.`).join(" ");
+const poolReal = () => pool6().map((c) => ({ ...c, window_text: prose(c.id), primary: { ...c.primary, summary: prose(c.id).slice(0, 590) }, members: c.members.map((m) => ({ ...m, summary: prose(c.id).slice(0, 590) })) }));
+
+test("V6-2: a structured-output parse error never leaks its message (it can quote model/article text) to the error, stderr or run.log.json", async () => {
+  const secret = "ZEBRAQUILL confidential article sentence";
+  const sdk = { messages: { async parse() { throw new Error(`Failed to parse structured output: AnthropicError: Unterminated string near "${secret}"`); } } };
+  const spend = createSpend({ path: join(mkdtempSync(join(tmpdir(), "v6l-")), "s.json"), capUsd: 1, runCapUsd: 1, phpPerUsd: 58, date: DATE, runId: "t" });
+  const llm = createAnthropicClient({ cfg: { ...cfg.llm, anthropic: { ...cfg.llm.anthropic, retries: 0 } }, env: {}, spend, sdk });
+  await assert.rejects(llm.parse({ system: "s", user: "u", schema: z.object({ a: z.string() }), effort: "medium", kind: "write" }), (e) => e.kind === "invalid_json" && /^Anthropic error: invalid_json \(Error\) after \d+ ms$/.test(e.message) && !e.message.includes("ZEBRAQUILL"));
+  // through the write stage: nothing of it reaches stderr or run.log.json
+  const dir = mkdtempSync(join(tmpdir(), "v6x-")), out = join(dir, "out"); mkdirSync(out, { recursive: true });
+  const p = poolReal();
+  writeFileSync(join(out, "gather.json"), JSON.stringify({ run_id: "r1", date: DATE, now: "2026-12-17T00:00:00Z", shortlist: p.slice(0, 5), reserves: p.slice(5), release_pool: [] }));
+  const errs = [], orig = process.stderr.write;
+  process.stderr.write = (s) => { errs.push(String(s)); return true; };
+  try {
+    await writeStage({ cfg, args: { date: DATE, lang: "en", n: 6, dryRun: true, force: false, forcePublished: false }, log: createLog({ quiet: false }), paths: { outDir: out, ledger: join(dir, "l.jsonl"), releaseBacklog: join(dir, "rb.json") }, llm }).catch(() => {});
+  } finally { process.stderr.write = orig; }
+  assert.ok(!errs.join("").includes("ZEBRAQUILL"));
+  assert.ok(!readFileSync(join(out, "run.log.json"), "utf8").includes("ZEBRAQUILL"));
+});
+
+test("V6-3: an aborted write stage (3 LLM failures in a row) still writes write.stories into run.log.json", async () => {
+  const sdk = { messages: { async parse() { throw Object.assign(new Error("boom body"), { status: 500, name: "InternalServerError", error: { error: { type: "api_error" } } }); } } };
+  const spend = createSpend({ path: join(mkdtempSync(join(tmpdir(), "v6l-")), "s.json"), capUsd: 1, runCapUsd: 1, phpPerUsd: 58, date: DATE, runId: "t" });
+  const llm = createAnthropicClient({ cfg: { ...cfg.llm, anthropic: { ...cfg.llm.anthropic, retries: 0 } }, env: {}, spend, sdk });
+  const dir = mkdtempSync(join(tmpdir(), "v6x-")), out = join(dir, "out"); mkdirSync(out, { recursive: true });
+  const p = poolReal();
+  writeFileSync(join(out, "gather.json"), JSON.stringify({ run_id: "r1", date: DATE, now: "2026-12-17T00:00:00Z", shortlist: p.slice(0, 5), reserves: p.slice(5), release_pool: [] }));
+  await assert.rejects(writeStage({ cfg, args: { date: DATE, lang: "en", n: 6, dryRun: true, force: false, forcePublished: false }, log: createLog({ quiet: true }), paths: { outDir: out, ledger: join(dir, "l.jsonl"), releaseBacklog: join(dir, "rb.json") }, llm }), /LLM stopped responding/);
+  const w = JSON.parse(readFileSync(join(out, "run.log.json"), "utf8")).write;
+  assert.equal(w.result, "aborted");
+  assert.equal(w.stories.length, 3);
+  assert.ok(w.stories.every((s) => s.outcome === "llm_http" && s.calls === 1 && /HTTP 500 \(api_error\)/.test(s.detail)), JSON.stringify(w.stories));
+  assert.equal(spend.count, 3, "failed calls are counted by the in-memory counter");
+});
+
+test("V6-4: PH ai_terms include the common model and product names", () => {
+  for (const x of ["DeepSeek", "Llama", "Mistral", "Grok", "xAI", "Qwen", "Copilot", "Gemini", "ChatGPT", "Claude"]) assert.equal(passesGate({ gate: "ph", title: `Philippine banks test ${x} for customer service`, summary: "" }, cfg.topics).ok, true, x);
+});
+
+test("V6-5/6: per-story calls come from an in-memory counter; the real writer (processStoryHaiku + fake LLM + spend) fills calls, flags and actions", async () => {
+  const fake = fakeAnthropic();
+  const spend = createSpend({ path: join(mkdtempSync(join(tmpdir(), "v6l-")), "s.json"), capUsd: 1, runCapUsd: 1, phpPerUsd: 58, date: DATE, runId: "t" });
+  const llm = createAnthropicClient({ cfg: cfg.llm, env: {}, spend, sdk: fake.sdk });
+  const dir = mkdtempSync(join(tmpdir(), "v6x-")), out = join(dir, "out"); mkdirSync(out, { recursive: true });
+  const p = poolReal();
+  writeFileSync(join(out, "gather.json"), JSON.stringify({ run_id: "r1", date: DATE, now: "2026-12-17T00:00:00Z", shortlist: p.slice(0, 5), reserves: p.slice(5), release_pool: [] }));
+  let res;
+  try { res = await writeStage({ cfg, args: { date: DATE, lang: "en", n: 6, dryRun: true, force: false, forcePublished: false }, log: createLog({ quiet: true }), paths: { outDir: out, ledger: join(dir, "l.jsonl"), releaseBacklog: join(dir, "rb.json") }, llm }); } catch (e) { void e; }
+  const w = JSON.parse(readFileSync(join(out, "run.log.json"), "utf8")).write;
+  assert.ok(w.stories.length >= 3, "stories section present");
+  assert.ok(w.stories.every((s) => Number.isInteger(s.calls) && s.calls >= 2), JSON.stringify(w.stories.map((s) => [s.id, s.role, s.calls])));
+  assert.equal(w.stories.reduce((n, s) => n + s.calls, 0), spend.count, "per-story calls add up to the counter");
+  assert.equal(spend.count, fake.state.calls.length, "the counter equals the real number of SDK calls");
+  const lf = w.stories.find((s) => s.lead_failed);
+  assert.ok(lf, "the fake writer cannot produce a 200-word lead: it fails verification as the lead and is retried: " + JSON.stringify(w.stories.map((s) => [s.id, s.role, s.outcome, s.calls])));
+  assert.ok(lf.calls >= 4 && lf.lead_attempt.actions.length > 0 && lf.lead_attempt.outcome === "verify_failed", JSON.stringify(lf));
+  void res;
 });
 
 test("V2: lead fails as lead and as brief -> the next eligible story is promoted and written as the lead (no brief-then-rewrite); run log has per-story outcomes; 'no lead' is logged when nothing qualifies", async () => {
