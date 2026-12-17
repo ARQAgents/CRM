@@ -13,7 +13,7 @@ import { writeStage } from "../src/write.mjs";
 import { wordsFor } from "../src/assemble.mjs";
 import { isRoundup, themeOf, passesGate } from "../src/score.mjs";
 import { pickEpisode } from "../src/select.mjs";
-import { openerAttributed, maskAttribution, nameIn, entitiesIn, personNames, hasRoleInSource, strongHits, weakHits, isEvaluative } from "../src/legal.mjs";
+import { hasHedge, scanPersons, openerAttributed, maskAttribution, nameIn, entitiesIn, personNames, hasRoleInSource, strongHits, weakHits, isEvaluative } from "../src/legal.mjs";
 import { assemble } from "../src/assemble.mjs";
 import { cardA } from "../src/gate/cards.mjs";
 import { buildContext } from "../src/verify.mjs";
@@ -116,7 +116,7 @@ const answer = (fake, lines, why = [PRIMARY.split(". ")[1], 2], headline = null)
     return { tag: "AI TOOLS", headline: h, sentences: lines.map(([t, n, part]) => ({ text: t, cite: [`S${n}`], part: part ?? "other" })), why: { text: why[0], cite: [`S${why[1]}`] } };
   };
 };
-const run = (fake, c, o = {}) => processStoryHaiku(c, { llm: llmFor(fake), cfg, args: { lang: "en" }, log: quietLog, bandTarget: 50, ...o });
+const run = (fake, c, { lang = "en", ...o } = {}) => processStoryHaiku(c, { llm: llmFor(fake), cfg, args: { lang }, log: quietLog, bandTarget: 50, ...o });
 
 test("brief shape: the writer is asked for 3-4 sentences ending in a why-it-matters line; default shape is unchanged", async () => {
   const fake = fakeAnthropic();
@@ -578,4 +578,92 @@ test("Q1: a forced lead keeps the PH half: the theme cap yields for PH, the lead
 test("Q3: roundup patterns are anchored; ordinary titles that contain the words stay", () => {
   for (const t of ["OpenAI pauses the download of its model weights", "Meta's AI digest feature rolls out to users", "Things to know about the AI Act", "Reader's Digest names AI tool of the year"]) assert.ok(!isRoundup({ title: t }, cfg.scoring), t);
   for (const t of ["Morning Digest: Nvidia earnings beat", "The Download: agents, chips and a lawsuit", "7 things to know about Claude"]) assert.ok(isRoundup({ title: t }, cfg.scoring), t);
+});
+
+// ---------- round 3 ----------
+test("R3-1: English 'raw' is not a hedge; Tagalog hedges count only on Taglish lines", async () => {
+  assert.equal(hasHedge("Raw customer records were stolen from the vendor's servers last week.", cfg.legal), false);
+  assert.equal(hasHedge("Raw customer records were stolen from the vendor's servers last week.", cfg.legal, "taglish"), true, "taglish: raw/daw are Tagalog hedges");
+  assert.equal(hasHedge("Acme Corp was allegedly sued", cfg.legal), true);
+  assert.equal(hasHedge("Nakuha daw ang data ng Acme Corp", cfg.legal), false, "English line: no Tagalog hedge");
+  const strong = (text) => brief(fakeAnthropic(), [O1, [text, 5], ["The app costs 99 pesos monthly per shop.", 4]]);
+  assert.ok(kinds(await strong("Raw customer data of Acme Corp was sued over on Tuesday.")).includes("L2:allegation_attribution"));
+  assert.ok(kinds(await strong("Acme Corp was fined for a raw data violation on Tuesday.")).includes("L2:allegation_attribution"));
+});
+
+test("R3-2: product and company names are not people; real people with a cue are; uncertain runs are only 'possible'", () => {
+  const sc = (t, source = t) => scanPersons(t, cfg.legal, { ctx: ctx0, source });
+  for (const t of ["Huawei Pangu model beats rivals.", "Alibaba Qwen ships a new release.", "Baidu Ernie grows.", "Tencent Hunyuan update lands.", "Zhipu Chatglm ships.", "Naver Hyperclova X arrives.", "Zellic Cyera deal closes.", "Muntinlupa Alabang floods again.", "Elon Musk xAI launched a model."]) {
+    const r = sc(t);
+    assert.ok(!r.persons.some((p) => /Pangu|Qwen|Ernie|Hunyuan|Chatglm|Hyperclova|Cyera|Alabang|xAI/.test(p)), t + " " + JSON.stringify(r));
+    assert.deepEqual(r.possible, [], t);
+  }
+  assert.deepEqual(sc("Dario Amodei said Anthropic grew.").persons, ["Dario Amodei"]);
+  assert.deepEqual(sc("Quennell Voss left.", "Quennell Voss left. She was the founder of the shop.").persons, ["Quennell Voss"], "she/he cue in the next sentence");
+  assert.deepEqual(sc("Sen. Veldor Zimmik spoke.").persons, ["Veldor Zimmik"], "honorific cue");
+  assert.deepEqual(sc("Veldor Zimmik faced a lawsuit."), { persons: [], possible: ["Veldor Zimmik"] }, "no cue either way: soft only");
+  assert.deepEqual(sc("The Veldor Zimmik model is new.").possible, [], "org use: 'the <run>' / '<run> model'");
+  assert.deepEqual(scanPersons("Elon Musk xAI said it.", cfg.legal, { ctx: ctx0, source: "Elon Musk xAI said it." }).persons.join(), "", "no cue: 'said' follows xAI, and camelCase ends the run");
+});
+
+test("R3-3: name connectors, ALL-CAPS names and a lone surname", () => {
+  const sc = (t, o = {}) => scanPersons(t, cfg.legal, { ctx: ctx0, source: t, ...o }).persons;
+  assert.deepEqual(sc("Juan dela Cruz was arrested."), ["Juan dela Cruz"]);
+  assert.deepEqual(sc("Juan de la Cruz was arrested."), ["Juan de la Cruz"]);
+  assert.deepEqual(sc("JUAN DELA CRUZ was arrested."), ["Juan Dela Cruz"]);
+  assert.deepEqual(sc("Santos was charged on Monday.", { known: ["Maria Santos"] }), ["Maria Santos"]);
+  assert.deepEqual(sc("Santos was charged on Monday."), []);
+  assert.ok(sc("NVIDIA AMD and DICT expand.").length === 0, "known acronyms stay acronyms");
+});
+
+test("R3-3 flow: a lone surname after a full name is the same private person, and a possible person is a soft flag on the story", async () => {
+  const window = "Acme Corp launched a delivery app on Monday for small shops in Manila. Maria Santos, a delivery rider, said the app crashed twice. Veldor Zimmik faces a lawsuit over the app, Rappler reports. The app costs 99 pesos per month for each shop and works on any phone. Regulators sued Acme Corp over taxes, the regulator said.";
+  const r1 = await brief(fakeAnthropic(), [O1, ["Santos was reportedly sued over the app on Tuesday.", 2], ["The app costs 99 pesos monthly per shop.", 4]], { window_text: window });
+  assert.ok(kinds(r1).includes("L2:private_person"), kinds(r1).join());
+  const two = { primary: { title: "Acme Corp launches a delivery app", outlet: "Rappler", url: "https://www.rappler.com/a" }, members: [{ outlet: "Rappler", url: "https://www.rappler.com/a", title: "t", tier: 2 }, { outlet: "Inquirer", url: "https://business.inquirer.net/b", title: "t", tier: 2 }] };
+  const r2 = await brief(fakeAnthropic(), [O1, ["Rappler reports Veldor Zimmik faces a lawsuit over the app.", 3], ["The app costs 99 pesos monthly per shop.", 4]], { window_text: window, ...two });
+  assert.ok(!kinds(r2).some((k) => /private_person/.test(k)), kinds(r2).join());
+  assert.ok(r2.ok, JSON.stringify(r2.detail ?? kinds(r2)));
+  assert.deepEqual(r2.story.possible_person.names, ["Veldor Zimmik"]);
+});
+
+test("R3-4: bare pronouns make a line entity-bearing only for strong hits; weak hits need the noun", async () => {
+  const w = (text, n = 5) => brief(fakeAnthropic(), [O1, [text, n], ["The app costs 99 pesos monthly per shop.", 4]]);
+  for (const text of ["It could help prevent a breach before attackers reach banks' systems.", "It found a vulnerability in widely used open-source code."]) {
+    const k = kinds(await w(text));
+    assert.ok(!k.includes("L2:weak_attribution") && !k.includes("L2:allegation_attribution"), text + " " + k.join());
+  }
+  assert.ok(kinds(await w("The company had a vulnerability in widely used open-source code.")).includes("L2:weak_attribution"), "the noun counts for weak hits");
+  assert.ok(kinds(await w("It was sued over unpaid taxes on Tuesday.")).includes("L2:allegation_attribution"), "a pronoun counts for strong hits");
+});
+
+test("R3-5: an unattributed evaluative/impact line fails whatever its part label; the card lists every unattributed line", async () => {
+  const fake = fakeAnthropic();
+  fake.state.asserter = ({ text }) => (/threat/.test(text) ? "unattributed" : "reporter");
+  const r = await brief(fake, [O1, ["The new app is a threat to rival delivery services in Manila.", 1, "other"], ["The app costs 99 pesos monthly per shop.", 4, "what"]]);
+  assert.ok(kinds(r).includes("L2:unattributed_implication"), kinds(r).join());
+  const card = cardA({ sid6: "abc123", ep: { region: "global", headline: "H", script: "S", why: "W" }, meta: { lines: [{ id: "L2", part: "other", text: "A threat to rivals.", asserter: "unattributed" }, { id: "L3", part: "what", text: "Fact.", asserter: "reporter" }], named: [] }, links: [] }, { index: 1, total: 6, editor: null });
+  assert.match(card, /L2 \[other\]: A threat to rivals\./);
+  assert.doesNotMatch(card, /L3 \[what\]/);
+});
+
+test("R3-6: a role next to someone else, a relation or a small body does not make a public figure", () => {
+  const y = (s, n = "Pat Lee") => hasRoleInSource(n, s, cfg.legal);
+  for (const s of ["Pat Lee, the CEO's neighbor, was arrested", "Pat Lee, president of the homeowners association, was arrested", "Pat Lee, a CEO fan", "Pat Lee, minister's driver", "Pat Lee is the president's cousin"]) assert.equal(y(s), false, s);
+  for (const s of ["Pat Lee, CEO of Acme, was arrested", "Pat Lee, the minister of finance, spoke", "Pat Lee is the president of Acme Corp", "CEO Pat Lee spoke", "Pat Lee, the company's chief executive."]) assert.equal(y(s), true, s);
+});
+
+test("R3-8: curly and guillemet quotes count toward the quote cap", async () => {
+  const long = "the company will fix the bug this week and then ship a better delivery app for small shops in Manila and across the whole country by the end of the year";
+  for (const q of [`“${long}”`, `«${long}»`]) {
+    const r = await brief(fakeAnthropic(), [O1, [`Jane Reyes said ${q} on Monday.`, 2], ["The app costs 99 pesos monthly per shop.", 4]]);
+    assert.ok(kinds(r).includes("L2:quote_cap"), q.slice(0, 3) + " " + kinds(r).join());
+  }
+});
+
+test("R3-9: a checker 'reporter' on an interpretive line whose support has no attribution is downgraded to unattributed", async () => {
+  const r = await brief(fakeAnthropic(), [O1, ["The delivery app could affect costs for small shops at 99 pesos monthly.", 4], ["The app works on any phone.", 4]]);
+  assert.ok(kinds(r).includes("L2:unattributed_implication"), kinds(r).join());
+  const ok = await brief(fakeAnthropic(), [O1, ["The fix could affect small shops, Jane Reyes said.", 2], ["The app works on any phone.", 4]]);
+  assert.ok(!kinds(ok).includes("L2:unattributed_implication"), "support sentence carries an attribution: " + kinds(ok).join());
 });
