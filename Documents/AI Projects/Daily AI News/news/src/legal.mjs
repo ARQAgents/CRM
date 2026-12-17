@@ -1,7 +1,7 @@
 // Legal controls (dara). Pure, deterministic helpers; word lists live in config/legal.json.
 //   allegation gate, public-figure check, corroboration domains, verbatim-copy check, support check, RSS cross-check.
 import { norm, sanitize, scanWords } from "./text.mjs";
-import { isTagalogWord, ACRONYMS, TL_HYPHEN_AFFIXES } from "./lexicon.mjs";
+import { isTagalogWord, isEnglishWord, ACRONYMS, TL_HYPHEN_AFFIXES } from "./lexicon.mjs";
 import { buildContext, verifyField } from "./verify.mjs";
 import { wireOfOutlet } from "./wire.mjs";
 
@@ -14,7 +14,8 @@ function lists(legal) {
     const allegation = [...strong, ...weak];
     compiled.set(legal, {
       strong: wordsRe(strong), weak: wordsRe(weak), allegation: wordsRe(allegation), allegationSet: new Set(allegation.flatMap((w) => norm(w).split(" "))),
-      attribution: wordsRe(legal.attribution_markers, "iu"), evaluative: wordsRe(legal.evaluative, "iu"), role: wordsRe(legal.role_words, "iu"),
+      attribution: wordsRe(legal.attribution_markers, "iu"), evaluative: wordsRe(legal.evaluative, "iu"), role: wordsRe(legal.role_words, "iu"), hedge: wordsRe(legal.hedge_markers ?? [], "iu"),
+      roleSrc: [...legal.role_words].sort((a, b) => b.length - a.length).map(esc).join("|"), roleOfSrc: [...(legal.role_words_of ?? [])].sort((a, b) => b.length - a.length).map(esc).join("|"),
       org: new Set(legal.org_words), place: new Set(legal.place_words), first: new Set(legal.first_names),
     });
   }
@@ -61,7 +62,7 @@ export function maskAttribution(text, names, legal) {
   if (!ok.length) return text;
   const re = openerRe(ok, legal, ["via {o}"]);
   re.lastIndex = 0;
-  return String(text).replace(new RegExp(re.source, "giu"), " ");
+  return String(text).replace(new RegExp(re.source, "giu"), " attributed "); // a lowercase placeholder: the next word must not become sentence-initial (and so lose its name status)
 }
 // Whole-word mention of an outlet name ("Meta" is not in "metadata", "AP" is not in "happened").
 export const nameIn = (text, name) => { const n = norm(name); return n.length >= 2 && new RegExp(String.raw`(?<![\p{L}\p{N}])${esc(n)}(?![\p{L}\p{N}])`, "iu").test(norm(text)); };
@@ -89,33 +90,67 @@ export function entitiesIn(text, ctx, legal, exclude = new Set()) {
   return [...out];
 }
 
-// Person-like names: 2-3 adjacent capitalized words whose first word is a given name, no org/place words.
-export function personNames(text, legal, exclude = new Set()) {
+// Person-like names: runs of 2-3 adjacent capitalized words, no org/place/outlet/allegation word in them, that either start with a given name
+// (config first_names) or consist only of non-ordinary words that are not stoplist/brand words ("Dario Amodei", "Juan Dela Cruz"). A false positive costs a
+// rewrite of the line to a role or company; a miss lets a private person be named, so this errs on the side of finding names.
+export function personNames(text, legal, exclude = new Set(), ctx = null) {
   const L = lists(legal);
-  const ws = scanWords(sanitize(text)), src = sanitize(text);
+  const src = sanitize(text), ws = scanWords(src);
+  const ordinary = (n) => isEnglishWord(n) || isTagalogWord(n);
   const out = new Set();
   for (let k = 0; k < ws.length - 1; k++) {
-    if (ws[k].kind !== "cap" || !L.first.has(ws[k].norm)) continue;
+    if (ws[k].kind !== "cap") continue;
     const run = [ws[k]];
     while (run.length < 3) {
       const nx = ws[k + run.length], last = run[run.length - 1];
       if (!nx || !["cap", "camel"].includes(nx.kind) || src.slice(last.i + last.word.length, nx.i) !== " ") break;
       run.push(nx);
     }
-    if (run.length < 2 || run.some((w) => exclude.has(w.norm) || L.org.has(w.norm) || L.place.has(w.norm))) continue;
+    if (run.length < 2) continue;
+    if (run.some((w) => exclude.has(w.norm) || L.org.has(w.norm) || L.place.has(w.norm) || L.allegationSet.has(w.norm))) continue;
+    const named = L.first.has(ws[k].norm) || run.every((w) => !ordinary(w.norm) && !ctx?.stop.has(w.norm) && !ctx?.brand.has(w.norm) && !ctx?.allow.has(w.norm));
+    if (!named) continue;
     out.add(run.map((w) => w.word).join(" "));
+    k += run.length - 1;
   }
   return [...out];
 }
 
-// Public figure = the article gives the person a title/role next to the name (not just any mention).
+// Public figure = the source gives the person a title RIGHT NEXT to the name: "CEO Sam Altman", "OpenAI chief executive Sam Altman",
+// "Sam Altman, CEO of OpenAI", "Sam Altman is the company's chief executive", "X's spokesperson Y". A title elsewhere in the same paragraph does not
+// count. Generic job words (role_words_of: head, director, analyst, researcher...) count only with an organisation: "<Org> researcher Y", "Y, a researcher at <Org>".
 export function hasRoleInSource(name, sourceText, legal) {
-  const L = lists(legal), src = norm(sourceText), n = norm(name);
-  for (let at = src.indexOf(n); at >= 0; at = src.indexOf(n, at + 1)) {
-    const near = src.slice(Math.max(0, at - 60), at + n.length + 60);
-    if (L.role.test(near)) return true;
+  const L = lists(legal), src = sanitize(sourceText), lo = src.toLowerCase(), n = name.toLowerCase();
+  const before = new RegExp(String.raw`(?:^|[\s,(])(?:${L.roleSrc})\s*$`, "iu");
+  const beforeOf = L.roleOfSrc ? new RegExp(String.raw`(?:^|[\s,(])\p{Lu}[\p{L}\p{N}&.-]*\s+(?:${L.roleOfSrc})\s*$`, "u") : null;
+  const after = new RegExp(String.raw`^\s*(?:,|\(|—|-)\s*(?:(?:the|its|their|a|an|his|her|former|current|new|incoming|outgoing|[\p{L}'’-]+['’]s)\s+){0,3}(?:${L.roleSrc})(?![\p{L}\p{N}])`, "iu");
+  const isAs = new RegExp(String.raw`^\s+(?:is|was|as|became)\s+(?:the\s+|its\s+|a\s+|an\s+|[\p{L}'’-]+['’]s\s+){0,2}(?:${L.roleSrc})(?![\p{L}\p{N}])`, "iu");
+  const afterOf = L.roleOfSrc ? new RegExp(String.raw`^\s*(?:,|\(|—|-|\s+is|\s+was|\s+as)\s*(?:(?:the|its|their|a|an|his|her|former|current|new|senior|lead|principal|chief)\s+){0,3}(?:${L.roleOfSrc})\s+(?:of|at|for|with)\s+\p{Lu}`, "iu") : null;
+  for (let at = lo.indexOf(n); at >= 0; at = lo.indexOf(n, at + 1)) {
+    const pre = src.slice(Math.max(0, at - 50), at), post = src.slice(at + n.length, at + n.length + 80);
+    if (before.test(pre) || beforeOf?.test(pre) || after.test(post) || isAs.test(post)) return true;
+    if (afterOf?.test(post) && /\p{Lu}/u.test(post.match(/(?:of|at|for|with)\s+(\p{L})/iu)?.[1] ?? "")) return true;
   }
   return false;
+}
+
+// ---------- attribution of allegations ----------
+export const hasHedge = (text, legal) => lists(legal).hedge.test(norm(text));
+// A named source sits near its attribution: an opener form naming it, or an attribution marker in the 40 characters before the name.
+export function attributedTo(text, name, legal) {
+  if (openerAttributed(text, [name], legal)) return true;
+  const n = norm(name);
+  if (n.length < 2) return false;
+  const t = norm(text);
+  for (const m of t.matchAll(new RegExp(String.raw`(?<![\p{L}\p{N}])${esc(n)}(?![\p{L}\p{N}])`, "giu"))) if (lists(legal).attribution.test(t.slice(Math.max(0, m.index - 40), m.index))) return true;
+  return false;
+}
+// What may attribute a line that carries an allegation word about a named party: a hedge, an opener naming the story's own outlet(s)/wire, or the
+// checker's "quoted:<name>" with that name in the line. A bare "said"/"told"/"ayon" elsewhere, or "according to <some other outlet>", does not.
+export function ownAttribution(text, names, asserter, legal) {
+  if (hasHedge(text, legal) || openerAttributed(text, names, legal)) return true;
+  const q = /^quoted:(.+)$/.exec(String(asserter ?? "").trim());
+  return !!q && q[1].trim().length >= 2 && nameIn(text, q[1].trim());
 }
 
 // ---------- corroboration ----------

@@ -42,7 +42,9 @@ export function assemble({ date, lang, stories, templates, enforceMin = false, b
 
   // every story gets a bullet. Too long for 600 chars: shorter hook first, then the longest headlines fall back to their tags.
   // legal footer: source outlets + the AI-assisted disclaimer (links go in sources.txt)
-  const outlets = [...new Set(ordered.map((s) => s.sources[0]))];
+  // every outlet a story used is credited; the first story's (the lead's) outlets are never trimmed, whatever the caption length
+  const outlets = [...new Set(ordered.flatMap((s) => s.sources))];
+  const protectedOutlets = new Set(ordered[0].sources);
   const build = (hook, lines) => {
     const credit = tpl.caption_sources && outlets.length ? `${tpl.caption_sources.replace("{sources}", outlets.join(", "))}\n` : "";
     return `${hook}\n\n${lines.map((l) => `• ${l}`).join("\n")}\n\n${credit}${tpl.caption_disclaimer ? `${tpl.caption_disclaimer}\n` : ""}${tpl.caption_corrections ? `${tpl.caption_corrections}\n` : ""}${tpl.caption_disclaimer || tpl.caption_corrections ? "\n" : ""}${tpl.caption_hashtags}\n`;
@@ -58,7 +60,12 @@ export function assemble({ date, lang, stories, templates, enforceMin = false, b
     lines[k] = ordered[k].tag;
     caption = build(hook, lines);
   }
-  while (caption.length > CAPTION_MAX && outlets.length > 1) { outlets.pop(); caption = build(hook, lines); } // extra credits stay in sources.txt
+  while (caption.length > CAPTION_MAX) { // extra credits stay in sources.txt
+    const k = outlets.findLastIndex((o) => !protectedOutlets.has(o));
+    if (k < 0) break;
+    outlets.splice(k, 1);
+    caption = build(hook, lines);
+  }
   if (caption.length > CAPTION_MAX) throw new Error(`caption is ${caption.length} chars, max ${CAPTION_MAX}`);
   return { episode, caption, words: wc, warnings };
 }
