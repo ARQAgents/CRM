@@ -1,6 +1,6 @@
 {
   "_note": "Matched on normalized (lowercase, no diacritics) title+summary with word boundaries.",
-  "ai_terms": ["ai", "a.i.", "artificial intelligence", "generative", "genai", "chatbot", "chatgpt", "openai", "anthropic", "claude", "gemini", "llm", "machine learning", "automation", "automated", "data center", "data centre", "data centers", "hyperscale", "robot", "copilot", "deepfake", "agentic", "gpu"],
+  "ai_terms": ["ai", "a.i.", "artificial intelligence", "generative", "genai", "chatbot", "chatgpt", "openai", "anthropic", "claude", "gemini", "llm", "machine learning", "automation", "automated", "data center", "data centre", "data centers", "hyperscale", "robot", "copilot", "deepfake", "agentic", "gpu", "deepseek", "llama", "mistral", "grok", "xai", "qwen"],
   "weak_ai_terms": ["automation", "automated", "robot"],
   "anchors": ["philippine", "philippines", "filipino", "filipinos", "pinoy", "pilipinas", "manila", "metro manila", "cebu", "davao", "ph", "peso", "pesos", "dict", "dti", "bsp", "sec", "npc", "peza", "boi", "cict", "dost", "deped", "ched", "tesda", "doe", "erc", "ngcp", "meralco", "ibpap", "globe", "pldt", "smart", "converge", "dito", "gcash", "maya", "bangko sentral", "pagcor", "senate", "congress"],
   "categories": {

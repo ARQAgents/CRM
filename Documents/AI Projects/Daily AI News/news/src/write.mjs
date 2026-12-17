@@ -151,7 +151,9 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
     const role = roleOf(id, leadId());
     return { role, bandTarget: role === "lead" ? targets.lead : role === "brief" ? targets.brief : targets.uniform, ...(role === "uniform" ? {} : { shape: role }) };
   };
-  const calls = () => llm.spend?.summary().calls ?? 0;
+  const calls = () => llm.spend?.count ?? 0; // in-memory counter: every reserved call, failed ones included
+  const leadAttempts = new Map(); // a story that failed as the lead keeps what happened (its later result replaces the review)
+  const callsById = new Map(); // per story, across rewrites (a story re-written for a new role keeps its earlier calls)
   const writeOne = async (c) => {
     let o = optsFor(c.id);
     const c0 = calls();
@@ -159,10 +161,12 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
     // a lead that fails verification is retried once as a brief (the next story is promoted to lead); transport/spend failures are not retried
     if (o.role === "lead" && !r.ok && r.reason === "verify_failed") {
       failedLead.add(c.id);
+      leadAttempts.set(c.id, { outcome: r.reason, flags: [...new Set((r.review?.flags ?? []).map((f) => f.kind))], actions: (r.review?.actions ?? []).map((a) => a.action) });
       log.warn(`lead ${c.id} failed verification; retrying it as a brief`);
       o = optsFor(c.id);
       r = { ...(await story(c, { llm, cfg, args, log, bandTarget: o.bandTarget, shape: o.shape })), role: o.role, lead_failed: true };
     }
+    callsById.set(c.id, (callsById.get(c.id) ?? 0) + calls() - c0);
     return { ...r, calls: calls() - c0 };
   };
   // results written for a role the story no longer has (the lead was dropped, the next story moved up) are discarded and rewritten
@@ -214,6 +218,8 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
       if (!dropStaleRoles()) break;
     }
   };
+  // one outcome per story the write stage touched: role, LLM calls, flag kinds, why it was dropped (kept = ids in the episode; null = none assembled yet)
+  const outcomeRows = (kept) => [...results].map(([id, r]) => ({ id, title: byId.get(id).primary.title, role: r.role ?? null, outcome: r.ok ? (kept ? (kept.has(id) ? "kept" : "unused") : "written") : r.reason, calls: callsById.get(id) ?? null, ...(leadAttempts.has(id) ? { lead_failed: true, lead_attempt: leadAttempts.get(id) } : {}), flags: [...new Set((r.review?.flags ?? []).map((f) => f.kind))], actions: (r.review?.actions ?? []).map((a) => a.action), ...(r.ok ? {} : { detail: r.detail?.error ?? undefined }) }));
   try {
     await writeAll();
     // Drops left fewer stories than planned and no reserve could replace them: the survivors were written for a longer
@@ -227,6 +233,12 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
     }
   } catch (e) {
     if (e instanceof ExitError && e.code === EXIT.SPEND_CAP) cleanStale();
+    // an abort (LLM down, spend cap, any throw) still leaves the per-story outcomes in run.log.json; never let this mask the real error
+    try {
+      const p = join(paths.outDir, "run.log.json");
+      const cur = existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : {};
+      writeJson(p, { ...cur, write: { result: "aborted", error: e instanceof ExitError ? e.message : e?.name ?? "error", ...(e instanceof ExitError ? { exit_code: e.code } : {}), model: llm.model, n_target: args.n, stories: outcomeRows(null), ...(llm.spend ? { spend: llm.spend.summary() } : {}), ms: Date.now() - t0 }, warnings: [...(cur.warnings ?? []), ...log.warnings.filter((w) => !(cur.warnings ?? []).includes(w))] });
+    } catch { /* the original error is what matters */ }
     throw e;
   }
 
@@ -235,8 +247,7 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
   const lid = stories.some((s) => s.id === leadId()) ? leadId() : null;
   if (lid) stories.sort((a, b) => (b.id === lid) - (a.id === lid)); // the lead opens the episode (stable: the rest keep their order)
   if (tiered && !lid) log.warn("no lead: no eligible story (a lead needs >= 1500 chars of source text); every story is written at the uniform length");
-  // one outcome per story the write stage touched: role, LLM calls, flag kinds, why it was dropped
-  const outcomes = [...results].map(([id, r]) => ({ id, title: byId.get(id).primary.title, role: r.role ?? null, outcome: r.ok ? (stories.some((s) => s.id === id) ? "kept" : "unused") : r.reason, calls: r.calls ?? null, ...(r.lead_failed ? { lead_failed: true } : {}), flags: [...new Set((r.review?.flags ?? []).map((f) => f.kind))], actions: (r.review?.actions ?? []).map((a) => a.action), ...(r.ok ? {} : { detail: r.detail?.error ?? undefined }) }));
+  const outcomes = outcomeRows(new Set(stories.map((s) => s.id)));
   const writeLog = { stories: outcomes, model: llm.model, n_target: args.n, release: rel ? rel.id : null, lead: lid, band_target_words: tiered && lid ? targets.brief : targets.uniform, ...(tiered && lid ? { lead_target_words: targets.lead } : {}), theme_relaxed: sel.theme_relaxed === true, picked: stories.length, ph_gap: sel.ph_gap, no_actionable: sel.no_actionable, verify_failures: drops.filter((d) => d.reason === "verify_failed").length, drops,
     review: [...results].filter(([, r]) => r.review).map(([id, r]) => ({ id, title: byId.get(id).primary.title, outcome: r.ok ? "kept" : r.reason, ...r.review })),
     ...(llm.spend ? { spend: llm.spend.summary() } : {}), ms: Date.now() - t0 };
