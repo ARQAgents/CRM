@@ -128,6 +128,28 @@
    ]
   }
  },
+ "attribution_openers": [
+  "per {o}",
+  "in a report from {o}",
+  "in a report by {o}",
+  "in {o}'s report",
+  "as reported by {o}",
+  "reported by {o}",
+  "{o} reports",
+  "{o} reported",
+  "{o} writes",
+  "{o} wrote",
+  "{o} says",
+  "{o} said",
+  "writing in {o}",
+  "ayon sa {o}",
+  "ayon sa ulat ng {o}",
+  "sa ulat ng {o}",
+  "batay sa ulat ng {o}",
+  "iniulat ng {o}",
+  "ayon sa report ng {o}",
+  "sabi ng {o}"
+ ],
  "attribution_markers": [
   "according to",
   "alleged",

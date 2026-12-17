@@ -3,8 +3,8 @@ import { countWords } from "./verify.mjs";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 export const WORDS = { hardMin: 300, hardMax: 560, min: 400, max: 500 };
-// 6 stories (5 regular + the dedicated model-release slot) need a longer episode; n<=5 is unchanged
-export const WORDS6 = { hardMin: 300, hardMax: 670, min: 470, max: 590 };
+// 6 stories (v6: one ~200-word lead + five 55-70 word briefs, one of the six may be the model release) need a longer episode; n<=5 is unchanged
+export const WORDS6 = { hardMin: 300, hardMax: 700, min: 500, max: 640 };
 export const wordsFor = (n) => (n >= 6 ? WORDS6 : WORDS);
 export const CAPTION_MAX = 600;
 

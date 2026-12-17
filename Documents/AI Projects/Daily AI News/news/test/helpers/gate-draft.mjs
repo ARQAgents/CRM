@@ -14,7 +14,7 @@ export function makeDraft(outRoot, { date = "2026-12-07", specs = [{ region: "gl
   const templates = loadConfig().templates;
   const stories = specs.map((sp, i) => ({
     id: `${(0xa1b2c3d400 + i * 0x1111111).toString(16).slice(0, 10)}`, region: sp.region, tag: "AI TOOLS", headline: `Story ${i + 1} headline for ${sp.region}`,
-    script: `Story ${i + 1} opens here. ${words(100, `w${i}x`)}.`, why: `Why story ${i + 1} matters to a small business.`, sources: [`Outlet${i}`],
+    script: `Story ${i + 1} opens here. ${words(sp.words ?? 100, `w${i}x`)}.`, why: `Why story ${i + 1} matters to a small business.`, sources: [`Outlet${i}`],
   }));
   const { episode, caption } = assemble({ date, lang, stories, templates });
   const byH = Object.fromEntries(stories.map((s) => [s.headline, s]));

@@ -29,6 +29,23 @@ export const allegationHits = (text, legal) => hitsOf(lists(legal).allegation, t
 export const strongHits = (text, legal) => hitsOf(lists(legal).strong, text); // drop + attribution gate
 export const weakHits = (text, legal) => hitsOf(lists(legal).weak, text); // review flag only
 export const isAttributed = (text, legal) => lists(legal).attribution.test(norm(text));
+// Opener forms that name an outlet ("Per Rappler,", "TechCrunch reports that", "In a report from The Decoder"). Only the listed shapes with the
+// outlet name right in them count, so "per month" or a bare "report" never attributes anything. names: outlet (and wire / second outlet).
+const openerRes = new WeakMap();
+export function openerAttributed(text, names, legal) {
+  const t = norm(text);
+  const ok = (names ?? []).map((n) => norm(n)).filter((n) => n.length >= 2);
+  if (!ok.length) return false;
+  const key = ok.join("|");
+  let cache = openerRes.get(legal);
+  if (!cache) openerRes.set(legal, cache = new Map());
+  let re = cache.get(key);
+  if (!re) {
+    const alts = ok.flatMap((n) => (legal.attribution_openers ?? []).map((tpl) => tpl.split("{o}").map((p) => esc(p.toLowerCase())).join(esc(n))));
+    cache.set(key, re = alts.length ? new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${alts.join("|")})(?![\p{L}\p{N}])`, "iu") : /(?!)/);
+  }
+  return re.test(t);
+}
 export const isEvaluative = (text, legal) => lists(legal).evaluative.test(norm(text));
 
 // Named people/companies in a line: acronyms (not CEO/AI...), camelCase, capitalized mid-sentence words, brands.

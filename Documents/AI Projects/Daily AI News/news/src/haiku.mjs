@@ -7,25 +7,34 @@ import { sanitize, norm } from "./text.mjs";
 import { LlmError } from "./llm/ollama.mjs";
 import { detectWireEvidence } from "./wire.mjs";
 import { splitSentences, writeSchema, rewriteSchema, REWRITE_SYSTEM, rewriteUser, checkSchema, WRITE_SYSTEM, writeUser, checkSystem, checkUser, newNonce, ASSERTER_RE } from "./llm/haiku-prompts.mjs";
-import { strongHits, weakHits, isAttributed, isEvaluative, entitiesIn, personNames, hasRoleInSource, independentSources, sourceGrams, copyOverlap, supportCheck, rssCrossCheck, rssTitleOverlap, rssTextOf } from "./legal.mjs";
+import { strongHits, weakHits, isAttributed, openerAttributed, isEvaluative, entitiesIn, personNames, hasRoleInSource, independentSources, sourceGrams, copyOverlap, supportCheck, rssCrossCheck, rssTitleOverlap, rssTextOf } from "./legal.mjs";
 
 const citeIds = (cite, n) => [...new Set((Array.isArray(cite) ? cite : []).map((c) => /^S?(\d+)$/i.exec(String(c).trim())).filter(Boolean).map((m) => Number(m[1])).filter((i) => i >= 1 && i <= n))];
 
-export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget }) {
-  const title = sanitize(c.primary.title), outlet = sanitize(c.primary.outlet), window = c.window_text;
+// shape: "lead" (long story, may use a second outlet's excerpt c.second) | "brief" (3-4 sentences ending in a why-it-matters line) | null (uniform, as before).
+export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, shape = null }) {
+  const title = sanitize(c.primary.title), outlet = sanitize(c.primary.outlet);
+  const ss1 = splitSentences(c.window_text);
+  const sec2 = shape === "lead" && c.second ? splitSentences(c.second.text) : [];
+  const second = sec2.length >= 2 ? sanitize(c.second.outlet) : null; // a second excerpt too short to cite is ignored
+  const n1 = ss1.length;
+  const window = second ? `${c.window_text}\n\n${c.second.text}` : c.window_text;
   const a = cfg.llm.anthropic, tags = cfg.templates.tags, legal = cfg.legal;
   const lo = Math.round(bandTarget * 0.88), hi = Math.round(bandTarget * 1.12);
   const minW = Math.round(bandTarget * 0.65), maxW = Math.round(bandTarget * 1.35);
-  const ss = splitSentences(window);
-  const wireEv = detectWireEvidence(window, outlet);
+  const ss = second ? [...ss1, ...sec2] : ss1;
+  const wireEv = detectWireEvidence(c.window_text, outlet);
   const wire = wireEv?.wire ?? null;
   const review = { wire, wire_evidence: wireEv ? `${wireEv.form}: ${wireEv.evidence}` : null, flags: [], actions: [] };
   const fail = (reason, detail = {}) => ({ ok: false, reason, detail, review });
-  if (ss.length < 4) return fail("few_source_sentences", { sentences: ss.length });
+  if (ss1.length < 4) return fail("few_source_sentences", { sentences: ss1.length });
   const ctx = buildContext({ window, title, outlet }, cfg.stoplist);
   const schema = writeSchema(tags);
   const grams = sourceGrams(`${title}. ${window}`);
-  const exclude = new Set([...(outlet.match(/[\p{L}\p{N}]+/gu) ?? []), ...(wire ?? "").split(/\s+/)].map(norm)); // attribution names are not story subjects
+  const exclude = new Set([...(outlet.match(/[\p{L}\p{N}]+/gu) ?? []), ...(second?.match(/[\p{L}\p{N}]+/gu) ?? []), ...(wire ?? "").split(/\s+/)].map(norm));
+  // an attribution names the outlet (or wire, or second outlet): the marker words, or an opener form such as "Per <outlet>," / "<outlet> reports that"
+  const attributed = (t) => isAttributed(t, legal) || openerAttributed(t, [outlet, wire, second], legal);
+  const squash = (x) => norm(x).replace(/[^\p{L}\p{N}]+/gu, ""); // attribution names are not story subjects
   const sourceText = `${title}. ${window}`;
   let notes = [];
   const spentUsd = () => llm.spend?.summary().run_usd ?? 0;
@@ -41,7 +50,7 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget }) 
         bad.get(id).reasons.push(reason);
       };
       const vopts = { noDigits: false, lenient: true, lang: args.lang };
-      const l1Attributed = isAttributed(d.sentences[0].text, legal); // "According to <outlet>" in line 1 covers the later script lines
+      const l1Attributed = attributed(d.sentences[0].text); // the attribution in line 1 ("According to <outlet>", "Per <outlet>", ...) covers the later script lines
       const all = [{ id: "H", field: "headline", text: d.headline, cite: [1] }, ...d.sentences.map((s) => ({ field: "script", ...s })), { id: "W", field: "why", text: d.why.text, cite: d.why.cite }];
       for (const l of all) {
         if (!l.text) flag(l.id, l.field, l.text, "code", "missing", "empty");
@@ -58,7 +67,10 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget }) 
           const sc = supportCheck(l.text, v.support ?? [], ss, { outlet, wire, stoplist: cfg.stoplist, title, fullCtx: ctx, opts: vopts });
           if (!sc.ok) flag(l.id, l.field, l.text, "code", "support", sc.reason);
           else Object.assign(rec, { support_ids: sc.ids.map((i) => `S${i}`), support: sc.text, ...(sc.warnings.length ? { support_warnings: sc.warnings } : {}) });
-          const asserter = String(v.asserter ?? "").trim();
+          // a fact from the second outlet is never covered by line 1's attribution: the line itself must name that outlet
+        const fromSecond = second && l.cite.some((i) => i > n1);
+        if (fromSecond && !squash(l.text).includes(squash(second))) flag(l.id, l.field, l.text, "code", "second_attribution", `uses a fact from ${second}'s sentences without naming ${second} in the line`);
+        const asserter = String(v.asserter ?? "").trim();
           if (!ASSERTER_RE.test(asserter)) flag(l.id, l.field, l.text, "checker", "asserter", "the checker did not say who asserts this");
           else {
             rec.asserter = asserter;
@@ -72,8 +84,8 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget }) 
         rec.allegation_words = hits;
         if (weak.length && ents.length) rec.weak_words = weak;
         const persons = personNames(l.text, legal, exclude);
-        const storyAttributed = l1Attributed && l.field === "script" && l.id !== "L1" && !persons.length; // unless the line names a person as the wrongdoer
-        if (hits.length && ents.length && !isAttributed(l.text, legal) && !storyAttributed) flag(l.id, l.field, l.text, "code", "allegation_attribution", `states "${hits[0]}" about ${ents[0]} without attribution; attribute it ("according to ...", "alleged", "reportedly") or leave it out`);
+        const storyAttributed = l1Attributed && l.field === "script" && l.id !== "L1" && !persons.length && !(second && l.cite.some((i) => i > n1)); // unless the line names a person as the wrongdoer
+        if (hits.length && ents.length && !attributed(l.text) && !storyAttributed) flag(l.id, l.field, l.text, "code", "allegation_attribution", `states "${hits[0]}" about ${ents[0]} without attribution; attribute it ("according to ...", "alleged", "reportedly") or leave it out`);
         rec.persons = persons.map((n) => ({ name: n, public: hasRoleInSource(n, sourceText, legal) }));
         for (const p of rec.persons) if (!p.public) flag(l.id, l.field, l.text, "code", "private_person", `names ${p.name}, who is not identified in the article as an official, executive or public figure; remove the name`);
         info.set(l.id, rec);
@@ -88,20 +100,20 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget }) 
     let d, verdicts;
     try {
       const nw = newNonce(), nc = newNonce();
-      const w = await llm.parse({ system: WRITE_SYSTEM({ lang: args.lang, outlet, wire, lo, hi, nonce: nw }), user: writeUser({ outlet, title, ss, notes, nonce: nw }), schema, effort: a.write_effort, kind: "write" });
+      const w = await llm.parse({ system: WRITE_SYSTEM({ lang: args.lang, outlet, wire, lo, hi, nonce: nw, shape, second, n1, id: c.id }), user: writeUser({ outlet, title, ss, notes, nonce: nw, second, n1 }), schema, effort: a.write_effort, kind: "write" });
       d = {
         tag: sanitize(w.tag), headline: sanitize(w.headline),
         sentences: w.sentences.map((s, i) => ({ text: sanitize(s.text), cite: citeIds(s.cite, ss.length) })).filter((s) => s.text).map((s, i) => ({ ...s, id: `L${i + 1}` })),
         why: { text: sanitize(w.why.text), cite: citeIds(w.why.cite, ss.length) },
       };
       const lines = [{ id: "H", field: "headline", text: d.headline }, ...d.sentences.map((s) => ({ id: s.id, field: "script", text: s.text })), { id: "W", field: "why", text: d.why.text }];
-      const res = (await llm.parse({ system: checkSystem(nc), user: checkUser({ outlet, wire, ss, lines, nonce: nc }), schema: checkSchema, effort: a.check_effort, kind: "check" })).results;
+      const res = (await llm.parse({ system: checkSystem(nc), user: checkUser({ outlet, wire, ss, lines, nonce: nc, second, n1 }), schema: checkSchema, effort: a.check_effort, kind: "check" })).results;
       verdicts = new Map(res.map((r) => [r.id, r]));
     } catch (e) { if (e instanceof LlmError) return fail(`llm_${e.kind}`, { error: e.message }); throw e; }
     if (d.sentences.length < 1) return fail("verify_failed", { error: "no sentences" });
 
     let ev = evaluate(d, verdicts, attempt);
-    const ctxf = () => ({ c, d, ss, ctx, title, outlet, cfg, args, bandTarget, tags, attempt, review, log, fail, info: ev.info, wire, exclude, sourceText });
+    const ctxf = () => ({ c, d, ss, second, ctx, title, outlet, cfg, args, bandTarget, tags, attempt, review, log, fail, info: ev.info, wire, exclude, sourceText });
     if (!ev.bad.size && !ev.wordsHard) return finish({ ...ctxf(), why: d.why.text, sentences: d.sentences });
 
     // Targeted repair: rewrite only the flagged lines (up to 2 rounds). Whole-story work only when the structure is broken:
@@ -114,7 +126,7 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget }) 
           const nr = newNonce();
           const script = [{ id: "H", text: d.headline }, ...d.sentences, { id: "W", text: d.why.text }];
           const fixes = ids.map((id) => ({ id, text: ev.bad.get(id).text, cite: lineOf(d, id).cite, reasons: ev.bad.get(id).reasons }));
-          const rw = await llm.parse({ system: REWRITE_SYSTEM({ lang: args.lang, outlet, wire, lo, hi, nonce: nr }), user: rewriteUser({ outlet, title, ss, script, fixes, nonce: nr }), schema: rewriteSchema, effort: a.write_effort, kind: "write" });
+          const rw = await llm.parse({ system: REWRITE_SYSTEM({ lang: args.lang, outlet, wire, lo, hi, nonce: nr, id: c.id }), user: rewriteUser({ outlet, title, ss, script, fixes, nonce: nr, second, n1 }), schema: rewriteSchema, effort: a.write_effort, kind: "write" });
           const changed = [];
           for (const r of rw.lines) {
             if (!ids.includes(r.id) || changed.includes(r.id)) continue;
@@ -128,7 +140,7 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget }) 
           if (changed.length) { // re-check only the rewritten lines
             const nc = newNonce();
             const lines = changed.map((id) => ({ id, text: lineOf(d, id).text }));
-            const res = (await llm.parse({ system: checkSystem(nc), user: checkUser({ outlet, wire, ss, lines, nonce: nc }), schema: checkSchema, effort: a.check_effort, kind: "check" })).results;
+            const res = (await llm.parse({ system: checkSystem(nc), user: checkUser({ outlet, wire, ss, lines, nonce: nc, second, n1 }), schema: checkSchema, effort: a.check_effort, kind: "check" })).results;
             for (const r of res) if (changed.includes(r.id)) verdicts.set(r.id, r);
           }
           ev = evaluate(d, verdicts, attempt, round);
@@ -162,7 +174,7 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget }) 
 }
 
 // Final gate: the code verifier on the assembled story, the legal gates, then build the story object.
-function finish({ c, d, why, sentences, ss, ctx, title, outlet, cfg, args, bandTarget, tags, attempt, review, log, fail, info, wire, exclude, sourceText, whyIsTemplate = false }) {
+function finish({ c, d, why, sentences, ss, second, ctx, title, outlet, cfg, args, bandTarget, tags, attempt, review, log, fail, info, wire, exclude, sourceText, whyIsTemplate = false }) {
   const legal = cfg.legal;
   const cited = [...new Set([...sentences.flatMap((s) => s.cite), ...(whyIsTemplate ? [] : d.why.cite)])].sort((x, y) => x - y).map((i) => ss[i - 1]);
   const s = { tag: fixTag(d.tag, `${title}. ${cited.join(" ")}`, cfg.templates.tag_info), headline: d.headline, script: sentences.map((x) => x.text).join(" "), why };
@@ -199,7 +211,8 @@ function finish({ c, d, why, sentences, ss, ctx, title, outlet, cfg, args, bandT
 
   const figQuote = sentences.flatMap((x) => x.cite).map((i) => ss[i - 1]).find((q) => figureFromQuote(q));
   const figure = figQuote ? figureFromQuote(figQuote) : null;
-  const others = [...new Set(c.members.filter((m) => m.tier < 3 && m.outlet !== outlet).map((m) => m.outlet))];
+  const used = second && sentences.some((x) => x.cite.some((i) => i > splitSentences(c.window_text).length)) ? [second] : []; // a second outlet is credited only when a kept line uses it
+  const others = [...new Set([...used, ...c.members.filter((m) => m.tier < 3 && m.outlet !== outlet).map((m) => m.outlet)])];
   const people = lines.flatMap((l) => l.persons ?? []);
   const named = [...new Map([...storyEntities.map((n) => [n, { name: n, kind: "entity", public: null }]), ...people.map((p) => [p.name, { name: p.name, kind: "person", public: p.public }])]).values()];
   if (review.flags.length) log.warn(`story ${c.id}: ${review.flags.length} line flag(s), ${review.actions.map((x) => x.action).join(" -> ")}`);

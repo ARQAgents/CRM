@@ -7,7 +7,7 @@ import { LlmError } from "./llm/ollama.mjs";
 import { buildContext, verifyStory, feedback, checkQuote, quotePieces, looseNorm, LIMITS, figureFromQuote, fixTag } from "./verify.mjs";
 import { sanitize } from "./text.mjs";
 import { banViolations } from "./bans.mjs";
-import { pickEpisode } from "./select.mjs";
+import { pickEpisode, rankCmp } from "./select.mjs";
 import { assemble, wordsFor } from "./assemble.mjs";
 import { removeFromBacklog, compileRelease, modelKey, sameKey } from "./releases.mjs";
 import { readLedger, commitEpisode, dropDrafted, hasEpisodeRows, hasPublishedRows } from "./ledger.mjs";
@@ -16,6 +16,9 @@ import { writeJson } from "./gather.mjs";
 import { processStoryHaiku } from "./haiku.mjs";
 
 const FIXED_NON_STORY_WORDS = 60;
+// v6 format (Haiku, n >= 6): one lead of ~LEAD_WORDS and briefs of BRIEF_MIN-BRIEF_MAX words that fill the rest of the episode band.
+const LEAD_WORDS = 200, BRIEF_MIN = 55, BRIEF_MAX = 70;
+const LEAD_MIN_CHARS = 1500; // source text (both outlets) a lead needs; a thinner article cannot carry 200 sourced words
 
 // Refuse BEFORE anything is written: a finished episode for this date needs --force (and --force-published if it was published).
 export function guardRerun({ args, paths, log }) {
@@ -115,29 +118,58 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
   const pool = [...g.shortlist, ...g.reserves];
   const relPool = args.n >= 6 ? (g.release_pool ?? []) : [];
   const byId = new Map([...pool, ...relPool].map((c) => [c.id, c]));
-  const targetFor = (n) => Math.round(((wordsFor(n).min + wordsFor(n).max) / 2 - FIXED_NON_STORY_WORDS) / n);
-  let bandTarget = targetFor(args.n);
+  const tiered = haiku && args.n >= 6;
+  // words per story: {uniform} = the old equal split (also used when no story can carry a lead); {lead, brief} for the v6 format
+  const targetsFor = (n) => {
+    const room = (wordsFor(n).min + wordsFor(n).max) / 2 - FIXED_NON_STORY_WORDS;
+    return { uniform: Math.round(room / n), lead: LEAD_WORDS, brief: Math.min(BRIEF_MAX, Math.max(BRIEF_MIN, Math.round((room - LEAD_WORDS) / Math.max(1, n - 1)))) };
+  };
+  let targets = targetsFor(args.n);
   const results = new Map();
   let sel, llmFails = 0, rel = null; // rel: the dedicated model-release story (ordered first), null = slot filled by a regular reserve
   const relTag = cfg.releases?.tag ?? "MODEL RELEASE";
   const rx = cfg.releases ? compileRelease(cfg.releases, cfg.scoring) : null;
   // a regular story that is the same release (shared URL or same model name) must not repeat it
-  const overlapsRelease = (c) => {
-    if (!rel) return false;
-    const r = byId.get(rel.id);
+  const overlaps = (c, r) => {
     if (c.ledger.canonical_urls.some((u) => r.ledger.canonical_urls.includes(u))) return true;
     return !!rx && sameKey(modelKey(c.primary.title, rx), modelKey(r.primary.title, rx));
+  };
+  const overlapsRelease = (c) => !!rel && overlaps(c, byId.get(rel.id));
+  // The lead is the highest-ranked (score, then tier, recency, id) viable global story, the model release included: a release
+  // normally wins on its +25 bonus. Needs enough source text for ~200 sourced words; if none has, no lead and the uniform split applies.
+  // Recomputed whenever a drop changes who is on top; a story written for the wrong role is rewritten (rare, one extra Haiku call).
+  const canLead = (c) => c.window_text.length + (c.second?.text.length ?? 0) >= LEAD_MIN_CHARS;
+  const leadId = () => {
+    if (!tiered) return null;
+    const relC = relPool.find((c) => results.get(c.id)?.ok !== false);
+    const regs = pool.filter((c) => c.region === "global" && results.get(c.id)?.ok !== false && !(relC && ((c.topic && c.topic === relC.topic) || overlaps(c, relC))));
+    return [...(relC ? [relC] : []), ...regs].filter(canLead).sort(rankCmp)[0]?.id ?? null;
+  };
+  const roleOf = (id, lid) => (!tiered || lid === null ? "uniform" : id === lid ? "lead" : "brief");
+  const optsFor = (id) => {
+    const role = roleOf(id, leadId());
+    return { role, bandTarget: role === "lead" ? targets.lead : role === "brief" ? targets.brief : targets.uniform, ...(role === "uniform" ? {} : { shape: role }) };
+  };
+  const writeOne = async (c) => { const o = optsFor(c.id); return { ...(await story(c, { llm, cfg, args, log, bandTarget: o.bandTarget, shape: o.shape })), role: o.role }; };
+  // results written for a role the story no longer has (the lead was dropped, the next story moved up) are discarded and rewritten
+  const dropStaleRoles = () => {
+    let any = false;
+    for (const [id, r] of [...results]) if (r.ok && r.role !== roleOf(id, leadId())) { results.delete(id); any = true; }
+    return any;
   };
   const writeRelease = async () => {
     rel = null;
     for (const c of relPool) {
       const prev = results.get(c.id);
       if (prev?.ok === false) continue;
-      log.info(`writing: [release] ${c.primary.title}`);
-      const r = prev ?? await story(c, { llm, cfg, args, log, bandTarget });
-      results.set(c.id, r);
-      llmFails = !r.ok && /^llm_(http|timeout)$/.test(r.reason) ? llmFails + 1 : 0;
-      if (llmFails >= 3) throw new ExitError(EXIT.LLM_UNAVAILABLE, "LLM stopped responding (3 consecutive failures)");
+      let r = prev;
+      if (!r) {
+        log.info(`writing: [release] ${c.primary.title}`);
+        r = await writeOne(c);
+        results.set(c.id, r);
+        llmFails = !r.ok && /^llm_(http|timeout)$/.test(r.reason) ? llmFails + 1 : 0;
+        if (llmFails >= 3) throw new ExitError(EXIT.LLM_UNAVAILABLE, "LLM stopped responding (3 consecutive failures)");
+      }
       if (r.ok) { rel = { ...r.story, tag: relTag, release: true }; results.set(c.id, { ...r, story: rel }); return; }
       log.warn(`release candidate dropped (${r.reason}): ${c.primary.title}`);
     }
@@ -146,12 +178,12 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
   const pickAndWrite = async () => {
     for (;;) {
       const live = pool.filter((c) => results.get(c.id)?.ok !== false && !(rel && c.topic && c.topic === rel.topic) && !overlapsRelease(c)).map((c) => ({ ...c, actionable: results.get(c.id)?.story?.actionable ?? c.actionable }));
-      sel = pickEpisode(live, regularWant());
+      sel = pickEpisode(live, regularWant(), { maxPerTheme: cfg.scoring.max_per_theme ?? 0, themes: rel ? [byId.get(rel.id).theme] : [] });
       const todo = sel.picks.filter((c) => !results.has(c.id));
       if (!todo.length) break;
       for (const c of todo) {
         log.info(`writing: [${c.region}] ${c.primary.title}`);
-        const r = await story(byId.get(c.id), { llm, cfg, args, log, bandTarget });
+        const r = await writeOne(byId.get(c.id));
         results.set(c.id, r);
         if (!r.ok) log.warn(`dropped ${c.id} (${r.reason}): ${c.primary.title}`);
         llmFails = !r.ok && /^llm_(http|timeout)$/.test(r.reason) ? llmFails + 1 : 0;
@@ -159,18 +191,23 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
       }
     }
   };
+  const writeAll = async () => {
+    for (;;) {
+      if (relPool.length) { await writeRelease(); if (rel) rel.topic = byId.get(rel.id).topic; }
+      await pickAndWrite();
+      if (!dropStaleRoles()) break;
+    }
+  };
   try {
-    if (relPool.length) { await writeRelease(); if (rel) rel.topic = byId.get(rel.id).topic; }
-    await pickAndWrite();
+    await writeAll();
     // Drops left fewer stories than planned and no reserve could replace them: the survivors were written for a longer
     // episode, so the total would fall under the 400-word floor. Rewrite them once, targeted at the real count.
     const have = sel.picks.length + (rel ? 1 : 0);
     if (haiku && rewriteShort && have >= 3 && have < args.n) {
-      bandTarget = targetFor(have);
-      log.warn(`only ${have} of ${args.n} stories survived; rewriting them for ${bandTarget} words each to keep the episode length`);
+      targets = targetsFor(have);
+      log.warn(`only ${have} of ${args.n} stories survived; rewriting them for ${tiered ? `${targets.lead}-word lead + ${targets.brief}-word briefs` : `${targets.uniform} words each`} to keep the episode length`);
       for (const [id, r] of [...results]) if (r.ok) results.delete(id);
-      if (relPool.length) { await writeRelease(); if (rel) rel.topic = byId.get(rel.id).topic; }
-      await pickAndWrite();
+      await writeAll();
     }
   } catch (e) {
     if (e instanceof ExitError && e.code === EXIT.SPEND_CAP) cleanStale();
@@ -179,7 +216,9 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
 
   const drops = [...results].filter(([, r]) => !r.ok).map(([id, r]) => ({ id, title: byId.get(id).primary.title, reason: r.reason, ...r.detail }));
   const stories = [...(rel ? [rel] : []), ...sel.picks.map((c) => results.get(c.id).story)];
-  const writeLog = { model: llm.model, n_target: args.n, release: rel ? rel.id : null, band_target_words: bandTarget, picked: stories.length, ph_gap: sel.ph_gap, no_actionable: sel.no_actionable, verify_failures: drops.filter((d) => d.reason === "verify_failed").length, drops,
+  const lid = stories.some((s) => s.id === leadId()) ? leadId() : null;
+  if (lid) stories.sort((a, b) => (b.id === lid) - (a.id === lid)); // the lead opens the episode (stable: the rest keep their order)
+  const writeLog = { model: llm.model, n_target: args.n, release: rel ? rel.id : null, lead: lid, band_target_words: tiered && lid ? targets.brief : targets.uniform, ...(tiered && lid ? { lead_target_words: targets.lead } : {}), theme_relaxed: sel.theme_relaxed === true, picked: stories.length, ph_gap: sel.ph_gap, no_actionable: sel.no_actionable, verify_failures: drops.filter((d) => d.reason === "verify_failed").length, drops,
     review: [...results].filter(([, r]) => r.review).map(([id, r]) => ({ id, title: byId.get(id).primary.title, outcome: r.ok ? "kept" : r.reason, ...r.review })),
     ...(llm.spend ? { spend: llm.spend.summary() } : {}), ms: Date.now() - t0 };
   const mergeRunLog = (extra) => {
@@ -210,9 +249,9 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
     run_id: g.run_id, date, lang: args.lang, model: llm.model, provider: llm.kind ?? "ollama", ...(llm.spend ? { spend: llm.spend.summary() } : {}), ph_gap: sel.ph_gap, words, warnings,
     stories: stories.map((s) => {
       const c = byId.get(s.id);
-      const visible = looseNorm(c.window_text);
+      const visible = looseNorm(c.second ? `${c.window_text} ${c.second.text}` : c.window_text);
       return {
-        id: s.id, region: s.region, ...(s.release ? { release: true } : {}), outlet: c.primary.outlet, url: c.primary.url, source_urls: c.members.map((m) => m.url),
+        id: s.id, region: s.region, ...(s.release ? { release: true } : {}), ...(s.id === lid ? { lead: true } : {}), outlet: c.primary.outlet, url: c.primary.url, source_urls: c.members.map((m) => m.url),
         single_source: c.single_source === true, text_via: c.primary.via,
         ...(s.draft_note ? { draft_note: s.draft_note } : {}), claims: s.claims.map((q) => ({ quote: q, visible: visible.includes(looseNorm(q)) })),
         regenerated: s.regenerated, ...(s.review ? { review: s.review } : {}), text_status: c.text_status, ledger_id: s.id,
@@ -229,7 +268,7 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
   mkdirSync(srcDir, { recursive: true });
   const archive = stories.map((s) => {
     const c = byId.get(s.id);
-    return stage(join(srcDir, `${s.id}.json`), JSON.stringify({ id: s.id, url: c.primary.url, outlet: c.primary.outlet, title: c.primary.title, fetched_at: c.fetched_at ?? g.now, sha256: sha256(c.window_text), text_via: c.primary.via, rss: { title: c.primary.title, summary: c.primary.summary ?? "" }, members: c.members.map((m) => ({ outlet: m.outlet, url: m.url, title: m.title })), window_text: c.window_text }, null, 2));
+    return stage(join(srcDir, `${s.id}.json`), JSON.stringify({ id: s.id, url: c.primary.url, outlet: c.primary.outlet, title: c.primary.title, fetched_at: c.fetched_at ?? g.now, sha256: sha256(c.window_text), text_via: c.primary.via, rss: { title: c.primary.title, summary: c.primary.summary ?? "" }, members: c.members.map((m) => ({ outlet: m.outlet, url: m.url, title: m.title })), ...(c.second ? { second: { outlet: c.second.outlet, url: c.second.url, title: c.second.title, sha256: sha256(c.second.text), text: c.second.text } } : {}), window_text: c.window_text }, null, 2));
   });
   const ordered = [...stories.filter((s) => s.region === "global"), ...stories.filter((s) => s.region === "ph")]; // episode order
   const sourcesTxt = sourcesText({ date, items: ordered.map((s) => ({ headline: s.headline, links: links(byId.get(s.id)) })) });
