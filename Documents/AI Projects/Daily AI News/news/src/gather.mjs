@@ -7,7 +7,7 @@ import { makeRobots } from "./robots.mjs";
 import { openPageDates } from "./page-dates.mjs";
 import { canonicalize } from "./url.mjs";
 import { enrich, cluster, ledgerItem, matchesLedger, titleNorm } from "./cluster.mjs";
-import { passesGate, scoreCluster, isMajorRelease } from "./score.mjs";
+import { passesGate, scoreCluster, isMajorRelease, isRoundup, themeOf } from "./score.mjs";
 import { fetchArticle, makeWindow, MIN_USABLE_CHARS } from "./article.mjs";
 import { entities, stripOutlet } from "./text.mjs";
 import { readLedger, seenRows } from "./ledger.mjs";
@@ -27,7 +27,7 @@ export function writeJson(path, obj) { writeFileSync(path, JSON.stringify(obj, n
 // tips (optional): tip-feed hints that boost a cluster already built from our own feeds, after every drop gate above has run.
 export function buildCandidates(items, { now, windowMs, cfg, ledgerItems, tips = null }) {
   const stop = new Set(cfg.stoplist.stop);
-  const drops = { gate: 0, ledger: 0, tier3_only: 0, below_floor: 0, no_relevance: 0 };
+  const drops = { gate: 0, ledger: 0, tier3_only: 0, below_floor: 0, no_relevance: 0, roundup: 0 };
   const samples = [];
   // Major model releases from top-tier sources get a longer freshness window than ordinary stories.
   const mr = cfg.scoring.major_release;
@@ -35,6 +35,7 @@ export function buildCandidates(items, { now, windowMs, cfg, ledgerItems, tips =
   const fresh = items.filter((i) => i.published >= now - windowMs || (i.published >= now - mrMs && isMajorRelease(i, cfg.scoring, cfg.releases)));
   const passed = [];
   for (const it of fresh) {
+    if (isRoundup(it, cfg.scoring)) { drops.roundup++; if (samples.length < 40) samples.push({ title: it.title, source: it.source, reason: "roundup" }); continue; }
     const g = passesGate(it, cfg.topics);
     if (g.ok) passed.push(it);
     else { drops.gate++; if (samples.length < 40) samples.push({ title: it.title, source: it.source, reason: g.reason }); }
@@ -86,6 +87,20 @@ async function shortlistRegion(ranked, { want, maxFetch, net, log, domainsOf, al
 }
 
 // summary (RSS description) is an independent channel for the writer's entity cross-check; wire = a wire credit seen in it (counts as one source)
+// Lead story only: a second outlet's excerpt from the same cluster (same fetch rules as the primary: source domains, size/redirect caps).
+// Shorter window than the primary; null when no other tier 1-2 outlet has usable text. A failure never fails the run.
+const SECOND_CHARS = 1800;
+async function fetchSecond({ c, primary }, { net, domainsOf, allowLdOf, log }) {
+  const cands = c.members.filter((m) => m.tier < 3 && m.outlet !== primary.outlet && m.url !== primary.url).sort((a, b) => a.tier - b.tier || b.published - a.published).slice(0, 2);
+  for (const m of cands) {
+    try {
+      const art = await fetchArticle(m.url, { net, domains: domainsOf(m.source), rssContent: m.content, allowLd: allowLdOf(m.source), sameHost: m.leadDerived === true });
+      if ((art.status === "ok" || art.status === "thin") && art.text.length >= MIN_USABLE_CHARS) return { outlet: m.outlet, url: m.url, title: m.title, text: makeWindow(art.text, SECOND_CHARS) };
+    } catch (e) { log.warn(`second source skipped (${m.outlet}): ${e.message}`); }
+  }
+  return null;
+}
+
 const memberOut = (m) => ({ outlet: m.outlet, url: m.url, title: m.title, summary: (m.summary ?? "").slice(0, 600), tier: m.tier, published: iso(m.published), wire: detectWire(m.summary ?? "", m.outlet) });
 
 export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
@@ -163,11 +178,14 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
       log.info(`releases: ${fresh.length} fresh, queue ${relQueue.length}`);
     } catch (e) { log.warn(`release slot disabled for this run (${e.message}); a regular reserve fills it`); relQueue = []; }
   }
-  const toStory = ({ c, primary, art }) => {
+  const seconds = new Map(); // fetched entry -> second-source excerpt (lead candidates only)
+  const toStory = (x) => {
+    const { c, primary, art } = x;
     const text = makeWindow(art.text);
     return {
       id: c.id, region: c.region, score: c.score, breakdown: c.breakdown, actionable: c.actionable,
-      tier: c.tier, newest: c.newest, topic: c.topic, single_source: new Set(c.members.filter((m) => m.tier < 3).map((m) => m.outlet)).size < 2,
+      tier: c.tier, newest: c.newest, topic: c.topic, theme: themeOf(c.lead.title, c.members.map((m) => m.summary ?? "").join(" "), sc),
+      ...(seconds.has(x) ? { second: seconds.get(x) } : {}), single_source: new Set(c.members.filter((m) => m.tier < 3).map((m) => m.outlet)).size < 2,
       primary: { outlet: primary.outlet, url: primary.url, title: primary.title, summary: (primary.summary ?? "").slice(0, 600), tier: primary.tier, published: iso(primary.published), via: art.via ?? null },
       fetched_at: new Date().toISOString(),
       members: c.members.map(memberOut),
@@ -176,23 +194,28 @@ export async function gather({ cfg, args, net, log, paths, fixturesDir }) {
     };
   };
   // release pool: the first queue entries whose article text can be fetched (same fetch as any story); the write stage verifies them in order
-  const releasePool = [];
+  const releaseRaw = [];
   const relDropped = [];
   const poolIds = new Set(), poolCanons = new Set(); // only entries that really made the pool leave the regular pool
   const relConfirmed = relOn ? relQueue.filter((e) => e.tip).length : 0;
   if (relOn) {
     let tried = 0;
     for (const e of relQueue) {
-      if (releasePool.length >= 3 || tried >= rc.max_fetch) break;
+      if (releaseRaw.length >= 3 || tried >= rc.max_fetch) break;
       tried++;
       let r;
       try { r = await shortlistRegion([entryCluster(e, stop)], { want: 1, maxFetch: 1, net, log, domainsOf: strictDomains, allowLdOf }); } catch (err) { log.warn(`release candidate ${e.id} skipped: ${err.message}`); continue; }
-      if (r.out.length) { releasePool.push({ ...toStory(r.out[0]), release: true }); poolIds.add(e.id); for (const m of e.members) { const k = canonicalize(m.url); if (k) poolCanons.add(k); } } else relDropped.push(...r.dropped);
+      if (r.out.length) { releaseRaw.push(r.out[0]); poolIds.add(e.id); for (const m of e.members) { const k = canonicalize(m.url); if (k) poolCanons.add(k); } } else relDropped.push(...r.dropped);
     }
   }
 
   const byRegion = (r) => res.clusters.filter((c) => c.region === r && !poolIds.has(c.id) && !(r === "global" && c.members.some((m) => m.canon && poolCanons.has(m.canon))));
   const [g, p] = await Promise.all(["global", "ph"].map((r) => shortlistRegion(byRegion(r), { want, maxFetch: sc.max_fetch_per_region, net, log, domainsOf, allowLdOf })));
+
+  // lead candidates: the top-ranked global stories (release pool included) get a second outlet's excerpt; the write stage picks the lead among them
+  const leadCands = [...g.out, ...releaseRaw].sort((a, b) => rankCmp(a.c, b.c)).slice(0, sc.lead_second_max ?? 3);
+  for (const x of leadCands) { const sec = await fetchSecond(x, { net, domainsOf: x.c.id && poolIds.has(x.c.id) ? strictDomains : domainsOf, allowLdOf, log }); if (sec) seconds.set(x, sec); }
+  const releasePool = releaseRaw.map((x) => ({ ...toStory(x), release: true }));
 
   const shortlist = [], reserves = [];
   for (const side of [g.out, p.out]) side.forEach((x, i) => (i < per ? shortlist : reserves).push(toStory(x)));

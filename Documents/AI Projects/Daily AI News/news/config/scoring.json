@@ -16,6 +16,17 @@
   "backfill_days": 5,
   "min_global_for_no_backfill": 2,
   "cluster_max": 8,
+  "max_per_theme": 2,
+  "lead_second_max": 3,
+  "roundup_patterns": ["\\broundups?\\b", "\\bround-?ups?\\b", "\\bthis week in\\b", "\\bweek in review\\b", "\\bdigest\\b", "\\bnewsletter\\b", "\\bweekly (ai )?(news|recap|update|wrap)", "\\bwhat you missed\\b", "\\bnews briefs?\\b", "\\bnews in brief\\b", "\\bthings to know\\b", "\\b\\d+ (ai )?(stories|headlines|things) (you|to)\\b"],
+  "themes": {
+    "cybersecurity": ["security", "cyber*", "hack*", "breach*", "malware", "ransomware", "vulnerabilit*", "phishing", "exploit*", "zero-day", "cve", "data leak", "scam*", "spyware", "botnet"],
+    "funding": ["raises", "raised", "funding", "valuation", "ipo", "investment", "invests", "invested", "acquires", "acquisition", "acquired", "series a", "series b", "series c", "venture"],
+    "chips_infra": ["chip*", "gpu*", "nvidia", "semiconductor*", "tsmc", "data center", "data centre", "data centers", "hyperscale", "supercomputer", "amd", "intel"],
+    "regulation_legal": ["regulat*", "law", "laws", "bill", "ban", "executive order", "compliance", "lawmakers", "senate", "congress", "court", "lawsuit", "sues", "sued", "copyright", "antitrust", "legislation", "policy"],
+    "model_release": ["release", "releases", "released", "launch*", "unveils", "unveiled", "new model", "gpt", "claude", "gemini", "llama", "mistral", "open-source model", "open-weight"],
+    "jobs": ["jobs", "layoff", "layoffs", "hiring", "workers", "employment", "bpo", "workforce"]
+  },
   "major_release": {
     "enabled": true,
     "window_hours": 72,
