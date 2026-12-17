@@ -13,7 +13,7 @@ import { writeStage } from "../src/write.mjs";
 import { wordsFor } from "../src/assemble.mjs";
 import { isRoundup, themeOf, passesGate } from "../src/score.mjs";
 import { pickEpisode } from "../src/select.mjs";
-import { hasHedge, scanPersons, openerAttributed, maskAttribution, nameIn, entitiesIn, personNames, hasRoleInSource, strongHits, weakHits, isEvaluative } from "../src/legal.mjs";
+import { personCues, hasHedge, scanPersons, openerAttributed, maskAttribution, nameIn, entitiesIn, personNames, hasRoleInSource, strongHits, weakHits, isEvaluative } from "../src/legal.mjs";
 import { assemble } from "../src/assemble.mjs";
 import { cardA } from "../src/gate/cards.mjs";
 import { buildContext } from "../src/verify.mjs";
@@ -583,7 +583,8 @@ test("Q3: roundup patterns are anchored; ordinary titles that contain the words 
 // ---------- round 3 ----------
 test("R3-1: English 'raw' is not a hedge; Tagalog hedges count only on Taglish lines", async () => {
   assert.equal(hasHedge("Raw customer records were stolen from the vendor's servers last week.", cfg.legal), false);
-  assert.equal(hasHedge("Raw customer records were stolen from the vendor's servers last week.", cfg.legal, "taglish"), true, "taglish: raw/daw are Tagalog hedges");
+  assert.equal(hasHedge("Raw customer records were stolen from the vendor's servers last week.", cfg.legal, "taglish"), false, "taglish: English raw is never a hedge");
+  assert.equal(hasHedge("Ninakaw daw ang records.", cfg.legal, "taglish"), true, "taglish: daw still hedges");
   assert.equal(hasHedge("Acme Corp was allegedly sued", cfg.legal), true);
   assert.equal(hasHedge("Nakuha daw ang data ng Acme Corp", cfg.legal), false, "English line: no Tagalog hedge");
   const strong = (text) => brief(fakeAnthropic(), [O1, [text, 5], ["The app costs 99 pesos monthly per shop.", 4]]);
@@ -601,7 +602,8 @@ test("R3-2: product and company names are not people; real people with a cue are
   assert.deepEqual(sc("Dario Amodei said Anthropic grew.").persons, ["Dario Amodei"]);
   assert.deepEqual(sc("Quennell Voss left.", "Quennell Voss left. She was the founder of the shop.").persons, ["Quennell Voss"], "she/he cue in the next sentence");
   assert.deepEqual(sc("Sen. Veldor Zimmik spoke.").persons, ["Veldor Zimmik"], "honorific cue");
-  assert.deepEqual(sc("Veldor Zimmik faced a lawsuit."), { persons: [], possible: ["Veldor Zimmik"] }, "no cue either way: soft only");
+  const unc = sc("Veldor Zimmik faced a lawsuit.");
+  assert.deepEqual([unc.persons, unc.possible], [[], ["Veldor Zimmik"]], "no cue either way: soft only");
   assert.deepEqual(sc("The Veldor Zimmik model is new.").possible, [], "org use: 'the <run>' / '<run> model'");
   assert.deepEqual(scanPersons("Elon Musk xAI said it.", cfg.legal, { ctx: ctx0, source: "Elon Musk xAI said it." }).persons.join(), "", "no cue: 'said' follows xAI, and camelCase ends the run");
 });
@@ -666,4 +668,47 @@ test("R3-9: a checker 'reporter' on an interpretive line whose support has no at
   assert.ok(kinds(r).includes("L2:unattributed_implication"), kinds(r).join());
   const ok = await brief(fakeAnthropic(), [O1, ["The fix could affect small shops, Jane Reyes said.", 2], ["The app works on any phone.", 4]]);
   assert.ok(!kinds(ok).includes("L2:unattributed_implication"), "support sentence carries an attribution: " + kinds(ok).join());
+});
+
+// ---------- final patch ----------
+test("P1: person/org cues are computed once per story: 10 lines over a 5k-char hostile source scan in under 300 ms", () => {
+  const hostile = "Zeke Dumlao is here. ".repeat(250);
+  const hostile2 = Array.from({ length: 250 }, (_, i) => `Zeke Q${String.fromCharCode(97 + (i % 26))}${"x".repeat(i % 7)}mlao is here.`).join(" ");
+  for (const src of [hostile, hostile2]) {
+    const t0 = performance.now();
+    const cues = personCues(src, cfg.legal);
+    const known = scanPersons(src, cfg.legal, { ctx: ctx0, source: src, cues }).persons;
+    for (let i = 0; i < 10; i++) scanPersons("Zeke Dumlao was sued over a lawsuit on Tuesday, and Zeke Qaxmlao too.", cfg.legal, { ctx: ctx0, source: src, known, cues });
+    assert.ok(performance.now() - t0 < 300, `scan took ${Math.round(performance.now() - t0)} ms`);
+  }
+  const many = Array.from({ length: 600 }, (_, i) => `Aaa${i.toString(36)}b Ccc${i.toString(36)}d`).join(" ");
+  assert.ok(scanPersons(many, cfg.legal, { ctx: ctx0, source: "" }).possible.length <= 200, "candidate runs are capped");
+});
+
+test("P2: a run the source uses as an org/product is still reported (soft) when it sits in an allegation line", async () => {
+  const sc = scanPersons("Veldor Zimmik faced a lawsuit.", cfg.legal, { ctx: ctx0, source: "The Veldor Zimmik model is new. Veldor Zimmik app sales rose." });
+  assert.deepEqual([sc.persons, sc.possible, sc.org], [[], [], ["Veldor Zimmik"]]);
+  const window = "Acme Corp launched a delivery app on Monday for small shops in Manila. The Veldor Zimmik model powers the app and Veldor Zimmik faces a lawsuit, Rappler reports. Shops in Cebu joined the pilot on Tuesday. The app costs 99 pesos per month for each shop and works on any phone. Regulators sued Acme Corp over taxes, the regulator said.";
+  const two = { primary: { title: "Acme Corp launches a delivery app", outlet: "Rappler", url: "https://www.rappler.com/a" }, members: [{ outlet: "Rappler", url: "https://www.rappler.com/a", title: "t", tier: 2 }, { outlet: "Inquirer", url: "https://business.inquirer.net/b", title: "t", tier: 2 }] };
+  const r = await brief(fakeAnthropic(), [O1, ["Rappler reports Veldor Zimmik faces a lawsuit over the app.", 2], ["The app costs 99 pesos monthly per shop.", 4]], { window_text: window, ...two });
+  assert.ok(r.ok, JSON.stringify(r.detail ?? kinds(r)));
+  assert.deepEqual(r.story.possible_person.org, ["Veldor Zimmik"]);
+  const card = cardA({ sid6: "abc123", ep: { region: "global", headline: "H", script: "S", why: "W" }, meta: { possible_person: { names: [], org: ["Veldor Zimmik"], lines: ["L2"] }, lines: [], named: [] }, links: [] }, { index: 1, total: 6, editor: null });
+  assert.match(card, /Veldor Zimmik \(looks like org\/product\)/);
+});
+
+test("P3: the asserter exemption needs the SAME interpretive word in the support sentence", async () => {
+  const win = "Acme Corp launched a delivery app on Monday for small shops in Manila. The app costs 99 pesos per month and is expected to help shops. The change could affect costs, the company said. The app works on any phone and rivals are a threat.";
+  const t = (text, n) => brief(fakeAnthropic(), [O1, [text, n], ["The app works on any phone.", 4]], { window_text: win });
+  // line says "affect"; support (S2) only has "expected to": different word -> downgraded
+  assert.ok(kinds(await t("The delivery app could affect costs for small shops at 99 pesos monthly.", 2)).includes("L2:unattributed_implication"));
+  // same word in the support sentence ("expected to") -> kept
+  assert.ok(!kinds(await t("The app is expected to help shops at 99 pesos monthly.", 2)).includes("L2:unattributed_implication"));
+});
+
+test("P4: hyphenated capitalized names are one name word", () => {
+  const sc = (t, source = t) => scanPersons(t, cfg.legal, { ctx: ctx0, source });
+  assert.deepEqual(sc("Ana-Marie Reyes was arrested.").persons, ["Ana-Marie Reyes"]);
+  assert.deepEqual(sc("Sen. Jose-Maria Veldor spoke.").persons, ["Jose-Maria Veldor"]);
+  assert.deepEqual(sc("Mary-Kate Zimmik said hello.").persons, ["Mary-Kate Zimmik"]);
 });
