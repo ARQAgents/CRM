@@ -151,17 +151,19 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
     const role = roleOf(id, leadId());
     return { role, bandTarget: role === "lead" ? targets.lead : role === "brief" ? targets.brief : targets.uniform, ...(role === "uniform" ? {} : { shape: role }) };
   };
+  const calls = () => llm.spend?.summary().calls ?? 0;
   const writeOne = async (c) => {
     let o = optsFor(c.id);
+    const c0 = calls();
     let r = { ...(await story(c, { llm, cfg, args, log, bandTarget: o.bandTarget, shape: o.shape })), role: o.role };
     // a lead that fails verification is retried once as a brief (the next story is promoted to lead); transport/spend failures are not retried
     if (o.role === "lead" && !r.ok && r.reason === "verify_failed") {
       failedLead.add(c.id);
       log.warn(`lead ${c.id} failed verification; retrying it as a brief`);
       o = optsFor(c.id);
-      r = { ...(await story(c, { llm, cfg, args, log, bandTarget: o.bandTarget, shape: o.shape })), role: o.role };
+      r = { ...(await story(c, { llm, cfg, args, log, bandTarget: o.bandTarget, shape: o.shape })), role: o.role, lead_failed: true };
     }
-    return r;
+    return { ...r, calls: calls() - c0 };
   };
   // results written for a role the story no longer has (the lead was dropped, the next story moved up) are discarded and rewritten
   const dropStaleRoles = () => {
@@ -196,10 +198,10 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
       const todo = sel.picks.filter((c) => !results.has(c.id));
       if (!todo.length) break;
       for (const c of todo) {
-        log.info(`writing: [${c.region}] ${c.primary.title}`);
+        log.info(`writing: [${c.region}${tiered ? ` ${optsFor(c.id).role}` : ""}] ${c.primary.title}`);
         const r = await writeOne(byId.get(c.id));
         results.set(c.id, r);
-        if (!r.ok) log.warn(`dropped ${c.id} (${r.reason}): ${c.primary.title}`);
+        if (!r.ok) log.warn(`dropped ${c.id} (${r.reason}${r.detail?.error ? `: ${r.detail.error}` : ""}): ${c.primary.title}`);
         llmFails = !r.ok && /^llm_(http|timeout)$/.test(r.reason) ? llmFails + 1 : 0;
         if (llmFails >= 3) throw new ExitError(EXIT.LLM_UNAVAILABLE, "LLM stopped responding (3 consecutive failures)");
       }
@@ -232,7 +234,10 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
   const stories = [...(rel ? [rel] : []), ...sel.picks.map((c) => results.get(c.id).story)];
   const lid = stories.some((s) => s.id === leadId()) ? leadId() : null;
   if (lid) stories.sort((a, b) => (b.id === lid) - (a.id === lid)); // the lead opens the episode (stable: the rest keep their order)
-  const writeLog = { model: llm.model, n_target: args.n, release: rel ? rel.id : null, lead: lid, band_target_words: tiered && lid ? targets.brief : targets.uniform, ...(tiered && lid ? { lead_target_words: targets.lead } : {}), theme_relaxed: sel.theme_relaxed === true, picked: stories.length, ph_gap: sel.ph_gap, no_actionable: sel.no_actionable, verify_failures: drops.filter((d) => d.reason === "verify_failed").length, drops,
+  if (tiered && !lid) log.warn("no lead: no eligible story (a lead needs >= 1500 chars of source text); every story is written at the uniform length");
+  // one outcome per story the write stage touched: role, LLM calls, flag kinds, why it was dropped
+  const outcomes = [...results].map(([id, r]) => ({ id, title: byId.get(id).primary.title, role: r.role ?? null, outcome: r.ok ? (stories.some((s) => s.id === id) ? "kept" : "unused") : r.reason, calls: r.calls ?? null, ...(r.lead_failed ? { lead_failed: true } : {}), flags: [...new Set((r.review?.flags ?? []).map((f) => f.kind))], actions: (r.review?.actions ?? []).map((a) => a.action), ...(r.ok ? {} : { detail: r.detail?.error ?? undefined }) }));
+  const writeLog = { stories: outcomes, model: llm.model, n_target: args.n, release: rel ? rel.id : null, lead: lid, band_target_words: tiered && lid ? targets.brief : targets.uniform, ...(tiered && lid ? { lead_target_words: targets.lead } : {}), theme_relaxed: sel.theme_relaxed === true, picked: stories.length, ph_gap: sel.ph_gap, no_actionable: sel.no_actionable, verify_failures: drops.filter((d) => d.reason === "verify_failed").length, drops,
     review: [...results].filter(([, r]) => r.review).map(([id, r]) => ({ id, title: byId.get(id).primary.title, outcome: r.ok ? "kept" : r.reason, ...r.review })),
     ...(llm.spend ? { spend: llm.spend.summary() } : {}), ms: Date.now() - t0 };
   const mergeRunLog = (extra) => {

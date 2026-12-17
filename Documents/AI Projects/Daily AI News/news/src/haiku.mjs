@@ -184,7 +184,7 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, sh
     if (d.sentences.length < 1) return fail("verify_failed", { error: "no sentences" });
 
     let ev = evaluate(d, verdicts, attempt);
-    const ctxf = () => ({ c, d, ss, second, ctx, title, outlet, cfg, args, bandTarget, tags, attempt, review, log, fail, info: ev.info, wire, sourceText });
+    const ctxf = () => ({ c, d, ss, second, shape, ctx, title, outlet, cfg, args, bandTarget, tags, attempt, review, log, fail, info: ev.info, wire, sourceText });
     if (!ev.bad.size && !ev.wordsHard) return finish({ ...ctxf(), why: d.why.text, sentences: d.sentences });
 
     // Targeted repair: rewrite only the flagged lines (up to 2 rounds). Whole-story work only when the structure is broken:
@@ -245,11 +245,12 @@ export async function processStoryHaiku(c, { llm, cfg, args, log, bandTarget, sh
 }
 
 // Final gate: the code verifier on the assembled story, the legal gates, then build the story object.
-function finish({ c, d, why, sentences, ss, second, ctx, title, outlet, cfg, args, bandTarget, tags, attempt, review, log, fail, info, wire, sourceText, whyIsTemplate = false }) {
+function finish({ c, d, why, sentences, ss, second, shape, ctx, title, outlet, cfg, args, bandTarget, tags, attempt, review, log, fail, info, wire, sourceText, whyIsTemplate = false }) {
   const legal = cfg.legal;
   const cited = [...new Set([...sentences.flatMap((s) => s.cite), ...(whyIsTemplate ? [] : d.why.cite)])].sort((x, y) => x - y).map((i) => ss[i - 1]);
   const s = { tag: fixTag(d.tag, `${title}. ${cited.join(" ")}`, cfg.templates.tag_info), headline: d.headline, script: sentences.map((x) => x.text).join(" "), why };
-  const { hard, soft } = verifyStory(s, ctx, { target: bandTarget, tags, whyFacts: true, lenient: true, lang: args.lang });
+  // briefs land anywhere in 45-80 words in practice (Haiku does not count that tightly); only outside that is worth a warning, and it never triggers a repair
+  const { hard, soft } = verifyStory(s, ctx, { target: bandTarget, tags, whyFacts: true, lenient: true, lang: args.lang, ...(shape === "brief" ? { softBand: [45, 80] } : {}) });
   if (hard.length) { review.actions.push({ attempt, action: "drop_story", reason: "final verifier", violations: hard }); return fail("verify_failed", { violations: hard }); }
   if (soft.length) log.warn(`story ${c.id}: accepted outside word band (${soft[0].token})`);
 

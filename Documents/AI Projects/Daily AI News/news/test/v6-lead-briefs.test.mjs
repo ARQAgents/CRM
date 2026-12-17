@@ -15,6 +15,8 @@ import { isRoundup, themeOf, passesGate } from "../src/score.mjs";
 import { pickEpisode } from "../src/select.mjs";
 import { personCues, hasHedge, scanPersons, openerAttributed, maskAttribution, nameIn, entitiesIn, personNames, hasRoleInSource, strongHits, weakHits, isEvaluative } from "../src/legal.mjs";
 import { assemble } from "../src/assemble.mjs";
+import { verifyStory } from "../src/verify.mjs";
+import { z } from "zod";
 import { cardA } from "../src/gate/cards.mjs";
 import { buildContext } from "../src/verify.mjs";
 import { acceptedSecond } from "../src/haiku.mjs";
@@ -189,8 +191,9 @@ async function runStage({ shortlist, reserves = [], release = [], failIds = [], 
     return { ok: true, story: { id: c.id, region: c.region, tag: "AI TOOLS", headline: `${c.id} headline`, script: Array.from({ length: w }, (_, k) => `w${k}`).join(" "), why: "Why it matters.", sources: [c.primary.outlet], actionable: true, claims: [], regenerated: false } };
   };
   const llm = { kind: "anthropic", model: "fake", beginRun() {} };
-  const res = await writeStage({ cfg, args: { date: DATE, lang: "en", n, dryRun: true, force: false, forcePublished: false }, log: createLog({ quiet: true }), paths: { outDir: out, ledger: join(dir, "ledger.jsonl"), releaseBacklog: join(dir, "rb.json") }, llm, storyFn });
-  return { ...res, calls };
+  const log = createLog({ quiet: true });
+  const res = await writeStage({ cfg, args: { date: DATE, lang: "en", n, dryRun: true, force: false, forcePublished: false }, log, paths: { outDir: out, ledger: join(dir, "ledger.jsonl"), releaseBacklog: join(dir, "rb.json") }, llm, storyFn });
+  return { ...res, calls, warnings: log.warnings, out };
 }
 const pool6 = () => [mkPool("g1", "global", 90), mkPool("g2", "global", 80), mkPool("g3", "global", 70), mkPool("p1", "ph", 60), mkPool("p2", "ph", 50), mkPool("p3", "ph", 40), mkPool("g4", "global", 30)];
 
@@ -711,4 +714,72 @@ test("P4: hyphenated capitalized names are one name word", () => {
   assert.deepEqual(sc("Ana-Marie Reyes was arrested.").persons, ["Ana-Marie Reyes"]);
   assert.deepEqual(sc("Sen. Jose-Maria Veldor spoke.").persons, ["Jose-Maria Veldor"]);
   assert.deepEqual(sc("Mary-Kate Zimmik said hello.").persons, ["Mary-Kate Zimmik"]);
+});
+
+// ---------- v6.1 (first real-Haiku dry run) ----------
+test("V1: listicles are roundups (never a lead: they are skipped); ordinary numbered titles stay", () => {
+  for (const t of ["These 10 charts show what changed in AI in 2026", "7 ways AI changed banking this year", "AI in 12 charts", "AI year in review", "The biggest AI stories of 2026", "5 takeaways from the OpenAI keynote", "10 predictions for AI in the Philippines"]) assert.ok(isRoundup({ title: t }, cfg.scoring), t);
+  for (const t of ["OpenAI ships 3 new models", "10 years after AlphaGo, DeepMind unveils a new agent", "Nvidia stock jumps 5 percent on chip demand", "Anthropic cuts API prices by 40 percent", "Meralco sees 2 data centers lifting power load"]) assert.ok(!isRoundup({ title: t }, cfg.scoring), t);
+});
+
+test("V2: lead fails as lead and as brief -> the next eligible story is promoted and written as the lead (no brief-then-rewrite); run log has per-story outcomes; 'no lead' is logged when nothing qualifies", async () => {
+  const p = pool6();
+  const r = await runStage({ shortlist: p.slice(0, 5), reserves: p.slice(5), failIds: ["g1"] });
+  assert.deepEqual(r.calls.filter((c) => c.id === "g1").map((c) => c.shape), ["lead", "brief"], "tried as lead, retried once as brief");
+  assert.deepEqual(r.calls.filter((c) => c.id === "g2").map((c) => c.shape), ["lead"], "promoted once, never a brief first");
+  assert.equal(r.writeLog.lead, "g2");
+  assert.equal(r.episode.stories[0].headline, "g2 headline");
+  assert.ok(r.calls.filter((c) => c.shape === "brief" && c.id !== "g1").every((c) => c.bandTarget >= 55 && c.bandTarget <= 70));
+  const g1 = r.writeLog.stories.find((s) => s.id === "g1");
+  assert.deepEqual([g1.outcome, g1.lead_failed, g1.role], ["verify_failed", true, "brief"]);
+  assert.equal(r.writeLog.stories.find((s) => s.id === "g2").role, "lead");
+  const logged = JSON.parse(readFileSync(join(r.out, "run.log.json"), "utf8")).write;
+  assert.ok(Array.isArray(logged.stories) && logged.stories.length >= 6, "run.log.json write.stories");
+  assert.ok(!r.warnings.some((w) => /no lead/.test(w)));
+  const thin = pool6().map((c) => ({ ...c, window_text: "Short text. ".repeat(20) }));
+  const r2 = await runStage({ shortlist: thin.slice(0, 5), reserves: thin.slice(5) });
+  assert.ok(r2.warnings.some((w) => /^no lead: no eligible story/.test(w)), r2.warnings.join("|"));
+  assert.ok(r2.calls.every((c) => c.shape === undefined));
+});
+
+test("V3: PH gate needs an AI term in the title or 2+ distinct AI terms; a phone launch with 'AI camera' in the blurb drops", () => {
+  const g = (title, summary = "") => passesGate({ gate: "ph", title, summary }, cfg.topics);
+  assert.deepEqual(g("Infinix HOT 70 Pro 5G launched, priced in the Philippines", "The phone has an AI camera and AI features, a 6000 mAh battery and 5G."), { ok: false, reason: "weak_ai_link" });
+  assert.equal(g("DICT launches AI chatbot for Philippine government services").ok, true);
+  assert.equal(g("Philippine banks roll out new fraud tools", "The banks use machine learning and a chatbot to flag scams.").ok, true, "2 distinct AI terms in the summary");
+  assert.equal(g("Meralco sees data center demand lifting power load").ok, true);
+});
+
+test("V4: a brief of 48 or 73 words is inside the accepted range: no warning, no extra LLM call", () => {
+  const ctx = buildContext({ window: "x", title: "t", outlet: "Rappler" }, cfg.stoplist);
+  const words = (n) => ({ tag: "AI TOOLS", headline: "Headline", script: Array.from({ length: n }, (_, i) => `w${i}`).join(" "), why: "Because." });
+  const v = (n, o = {}) => verifyStory(words(n), ctx, { target: 62, tags: cfg.templates.tags, lenient: true, ...o });
+  assert.equal(v(73).soft.length, 1, "uniform soft band 55-69 would warn");
+  assert.deepEqual([v(48, { softBand: [45, 80] }).soft.length, v(73, { softBand: [45, 80] }).soft.length], [0, 0]);
+  assert.equal(v(82, { softBand: [45, 80] }).soft.length, 1, "outside 45-80 still warns");
+  assert.equal(v(100, { softBand: [45, 80] }).hard.length, 1, "the hard range is unchanged");
+});
+
+test("V4 flow: a 48-word brief is accepted in one write + one check call, with no word-band warning", async () => {
+  const fake = fakeAnthropic();
+  answer(fake, [["According to Rappler, Acme Corp rolled out a fresh delivery application on Monday aimed at shops across Manila.", 1], ["Chief executive Jane Reyes promised that engineers will repair the reported bug within a few days.", 2], ["Shops pay 99 pesos monthly, and the software runs on any modern handset.", 4]], WHYA);
+  const warns = [];
+  const r = await processStoryHaiku(acmeStory(), { llm: llmFor(fake), cfg, args: { lang: "en" }, log: { warn: (m) => warns.push(m), info() {} }, bandTarget: 62, shape: "brief" });
+  const n = countWords(r.story?.script ?? "");
+  assert.ok(r.ok, JSON.stringify(r.detail ?? kinds(r)));
+  assert.ok(n >= 45 && n < 55, String(n));
+  assert.equal(fake.state.calls.length, 2, "no repair/regenerate for word count");
+  assert.ok(!warns.some((w) => /word band/.test(w)), warns.join());
+});
+
+test("V5: a failed Anthropic call reports HTTP status, error type and elapsed ms, nothing else (no body text, no key)", async () => {
+  const mk = (err) => {
+    const sdk = { messages: { async parse() { throw err; } } };
+    const spend = createSpend({ path: join(mkdtempSync(join(tmpdir(), "v6d-")), "s.json"), capUsd: 1, runCapUsd: 1, phpPerUsd: 58, date: DATE, runId: "t" });
+    return createAnthropicClient({ cfg: { ...cfg.llm, anthropic: { ...cfg.llm.anthropic, retries: 0 } }, env: { ANTHROPIC_API_KEY: "sk-ant-SECRETKEY" }, spend, sdk });
+  };
+  const over = Object.assign(new Error("529 {\"type\":\"error\",\"message\":\"secret body sk-ant-SECRETKEY\"}"), { status: 529, name: "InternalServerError", error: { type: "error", error: { type: "overloaded_error", message: "secret body" } } });
+  await assert.rejects(mk(over).parse({ system: "s", user: "u", schema: z.object({ a: z.string() }), effort: "medium", kind: "write" }), (e) => e.kind === "http" && /^Anthropic HTTP 529 \(overloaded_error\) after \d+ ms$/.test(e.message) && e.status === 529 && e.type === "overloaded_error" && Number.isFinite(e.ms) && !/secret|SECRETKEY/.test(e.message));
+  const to = Object.assign(new Error("Request timed out."), { name: "APIConnectionTimeoutError" });
+  await assert.rejects(mk(to).parse({ system: "s", user: "u", schema: z.object({ a: z.string() }), effort: "medium", kind: "write" }), (e) => e.kind === "timeout" && /\(APIConnectionTimeoutError\) after \d+ ms/.test(e.message));
 });

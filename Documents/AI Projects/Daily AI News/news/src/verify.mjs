@@ -115,7 +115,7 @@ export function verifyField(field, text, ctx, { noDigits = false, lenient = fals
 
 // Whole story output. band = {target}: hard window is +-35%, soft (regenerate-preferred) is +-12%.
 // The tag is not free text: it must be one of the code-owned `tags` (config/templates.json).
-export function verifyStory(out, ctx, { target, tags, whyFacts = false, lenient = false, lang = "en" }) {
+export function verifyStory(out, ctx, { target, tags, whyFacts = false, lenient = false, lang = "en", softBand = null }) {
   const hard = [], soft = [];
   for (const k of ["tag", "headline", "script", "why"]) {
     if (typeof out?.[k] !== "string" || !out[k].trim()) { hard.push({ field: k, type: "missing", token: k }); continue; }
@@ -125,7 +125,7 @@ export function verifyStory(out, ctx, { target, tags, whyFacts = false, lenient 
   }
   if (typeof out?.script === "string") {
     const w = countWords(out.script);
-    const lo = Math.round(target * 0.88), hi = Math.round(target * 1.12);
+    const lo = softBand?.[0] ?? Math.round(target * 0.88), hi = softBand?.[1] ?? Math.round(target * 1.12);
     const v = { field: "script", type: "words", token: `${w} words, need ${lo}-${hi}`, count: w, target, lo, hi };
     if (w < Math.round(target * 0.65) || w > Math.round(target * 1.35)) hard.push(v);
     else if (w < lo || w > hi) soft.push(v);

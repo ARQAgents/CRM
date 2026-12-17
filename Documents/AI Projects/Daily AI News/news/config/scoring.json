@@ -18,7 +18,7 @@
   "cluster_max": 8,
   "max_per_theme": 2,
   "lead_second_max": 3,
-  "roundup_patterns": ["\\broundups?\\b", "\\bround-?ups?\\b", "\\bthis week in\\b", "\\bweek in review\\b", "^the download:", "^(?:[a-z]+ ){0,2}digest:", "\\b(?:daily|weekly|morning|evening|news|ai) digest:", "\\bnewsletter (?:issue|edition|#\\d)", "\\bweekly (?:ai )?(?:news )?(?:recap|wrap)", "\\bwhat you missed\\b", "\\bnews briefs?\\b", "\\bnews in brief\\b", "\\b\\d+ things to know\\b", "\\b\\d+ (?:ai )?(?:stories|headlines) (?:you|to)\\b"],
+  "roundup_patterns": ["^(?:these |the |here are |here's )?\\d+ (?:ai |new |big |biggest |best |key )?(?:charts|graphs|things|ways|stories|trends|takeaways|lessons|predictions|reasons|tips|moments|headlines|facts)\\b", "\\bin \\d+ (?:charts|graphs)\\b", "\\byear in review\\b", "\\b(?:biggest|best|top|most important) (?:ai )?(?:stories|moments|trends|charts|developments) of (?:the year|20\\d\\d)\\b", "\\broundups?\\b", "\\bround-?ups?\\b", "\\bthis week in\\b", "\\bweek in review\\b", "^the download:", "^(?:[a-z]+ ){0,2}digest:", "\\b(?:daily|weekly|morning|evening|news|ai) digest:", "\\bnewsletter (?:issue|edition|#\\d)", "\\bweekly (?:ai )?(?:news )?(?:recap|wrap)", "\\bwhat you missed\\b", "\\bnews briefs?\\b", "\\bnews in brief\\b", "\\b\\d+ things to know\\b", "\\b\\d+ (?:ai )?(?:stories|headlines) (?:you|to)\\b"],
   "themes": {
     "cybersecurity": ["security", "cyber*", "hack*", "breach*", "malware", "ransomware", "vulnerabilit*", "phishing", "exploit*", "zero-day", "cve", "data leak", "scam*", "spyware", "botnet"],
     "funding": ["raises", "raised", "funding", "valuation", "ipo", "investment", "invests", "invested", "acquires", "acquisition", "acquired", "series a", "series b", "series c", "venture"],
