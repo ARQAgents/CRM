@@ -164,7 +164,7 @@ test("dry run never touches the backlog", async () => {
 
 test("n<=5 episodes keep the old word limits", () => {
   assert.equal(wordsFor(5).hardMax, 560);
-  assert.equal(wordsFor(6).hardMax, 670);
+  assert.equal(wordsFor(6).hardMax, 700);
 });
 
 test("gather --n 6 runs end to end on fixtures: release_pool present (n<=5: absent), backlog file saved", async () => {

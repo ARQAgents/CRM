@@ -86,3 +86,13 @@ stories are dropped as `no_source_text`, never fetched around.
 - The script comes back as `sentences[]`; code joins and counts. Word-count-only misses get 2 regenerates, verification failures 1; a too-long `why` is fixed by one repair call.
 - Quotes match ignoring quote marks/apostrophes; `...` splits a quote into verbatim pieces.
 - Ollama timeouts/5xx are retried once; drops record the HTTP status and message.
+
+## v6: lead story + briefs (Haiku, `--n 6`)
+
+- Story #1 is the lead (~200 words: what happened, background, what it means, what to watch); the other five are briefs (55-70 words) ending in a plain why-it-matters sentence. Episode band for 6 stories: 500-640 spoken words (hard 300-700). Below 6 stories, or on the Ollama path, the old uniform split applies.
+- The lead is the highest-ranked viable global story (score, tier, recency, id), the model release included (it normally wins on its +25 bonus). It needs >= 1500 chars of source text; if none has, no lead and everything is written uniform. If the lead fails verification, the next story is promoted and re-written as the lead (one extra Haiku call).
+- Gather fetches a second outlet's excerpt (1800 chars, same fetch rules) for the top `lead_second_max` candidates. Only the lead sees it. Sentences from it are numbered after the primary's; any line that cites one must name that outlet (code check `second_attribution`), and line 1's attribution never covers it.
+- Openers: one of "According to X" / "X reports that" / "Per X," / "In a report from X," (Taglish equivalents), chosen from the story id. `attribution_openers` in `config/legal.json` lists the accepted shapes; the outlet name must be in them.
+- PH gate: a Philippine anchor AND real AI vocabulary (`ph_topics.json`; `weak_ai_terms` such as "automation" do not count alone). Roundup/newsletter/digest titles (`roundup_patterns`) are skipped before scoring.
+- Themes (`scoring.themes`, `max_per_theme`: 2): the picker pulls the next reserve when a theme is full; the cap relaxes only if the pool cannot fill the episode.
+- A cut (gate "approve subset") that drops the lead keeps the remaining stories exactly as written; the next story simply opens the video.
