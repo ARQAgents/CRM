@@ -37,7 +37,10 @@ export function passesGate(item, topics) {
   if (!hits(text, topics.anchors).length) return { ok: false, reason: "no_ph_anchor" };
   if (!ai.length) return { ok: false, reason: "no_ai_terms" };
   const weak = new Set(topics.weak_ai_terms ?? []);
-  if (ai.every((t) => weak.has(t))) return { ok: false, reason: "weak_ai_terms" };
+  const strong = ai.filter((t) => !weak.has(t));
+  if (!strong.length) return { ok: false, reason: "weak_ai_terms" };
+  // a phone/gadget launch with "AI camera, AI features" in the blurb is not AI news: an AI term in the title, or 2+ distinct AI terms in title+summary
+  if (!hits(norm(item.title), strong).length && strong.length < 2) return { ok: false, reason: "weak_ai_link" };
   return { ok: true };
 }
 

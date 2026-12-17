@@ -34,6 +34,7 @@ export function createAnthropicClient({ cfg, env, spend, sdk = null }) {
       let truncRetried = false;
       for (let attempt = 1; ; attempt++) {
         const ticket = spend.reserve(est);
+        const t0 = Date.now();
         let r;
         try {
           r = await client.messages.parse({
@@ -46,8 +47,12 @@ export function createAnthropicClient({ cfg, env, spend, sdk = null }) {
           const status = e?.status;
           const unparsable = /Failed to parse structured output/i.test(String(e?.message)); // truncated or malformed JSON, not a transport failure
           if (unparsable && attempt < tries && !truncRetried) { truncRetried = true; continue; } // one retry at the same settings, reserved and recorded like any other attempt
-          const err = new LlmError(unparsable ? "invalid_json" : e?.name === "APIConnectionTimeoutError" ? "timeout" : "http", scrub(`Anthropic ${status ? `HTTP ${status}` : "error"}: ${e?.message ?? e}`).slice(0, 300));
-          err.status = status;
+          // diagnostics: HTTP status, the API's error type (overloaded_error, rate_limit_error...) and elapsed ms; never headers or body text
+          const rawType = e?.error?.error?.type ?? e?.error?.type ?? e?.type ?? e?.name;
+          const type = /^[A-Za-z_]{1,40}$/.test(String(rawType)) ? String(rawType) : "error";
+          const ms = Date.now() - t0;
+          const err = new LlmError(unparsable ? "invalid_json" : e?.name === "APIConnectionTimeoutError" ? "timeout" : "http", unparsable ? scrub(`Anthropic error: ${e?.message ?? e}`).slice(0, 300) : `Anthropic ${status ? `HTTP ${status}` : "error"} (${type}) after ${ms} ms`);
+          err.status = status; err.type = type; err.ms = ms;
           if (attempt < tries && retryable(e)) { await new Promise((res) => setTimeout(res, (a.retry_delay_ms ?? 800) * attempt)); continue; }
           throw err;
         }
