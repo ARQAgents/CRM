@@ -13,7 +13,7 @@ import { removeFromBacklog, compileRelease, modelKey, sameKey } from "./releases
 import { readLedger, commitEpisode, dropDrafted, hasEpisodeRows, hasPublishedRows } from "./ledger.mjs";
 import { ExitError, EXIT } from "./exit-codes.mjs";
 import { writeJson } from "./gather.mjs";
-import { processStoryHaiku } from "./haiku.mjs";
+import { processStoryHaiku, acceptedSecond } from "./haiku.mjs";
 
 const FIXED_NON_STORY_WORDS = 60;
 // v6 format (Haiku, n >= 6): one lead of ~LEAD_WORDS and briefs of BRIEF_MIN-BRIEF_MAX words that fill the rest of the episode band.
@@ -138,11 +138,12 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
   // The lead is the highest-ranked (score, then tier, recency, id) viable global story, the model release included: a release
   // normally wins on its +25 bonus. Needs enough source text for ~200 sourced words; if none has, no lead and the uniform split applies.
   // Recomputed whenever a drop changes who is on top; a story written for the wrong role is rewritten (rare, one extra Haiku call).
-  const canLead = (c) => c.window_text.length + (c.second?.text.length ?? 0) >= LEAD_MIN_CHARS;
+  const canLead = (c) => c.window_text.length + (acceptedSecond(c)?.text.length ?? 0) >= LEAD_MIN_CHARS; // only a second excerpt the writer will really use counts
+  const failedLead = new Set(); // failed as the lead: retried once as a brief, never the lead again
   const leadId = () => {
     if (!tiered) return null;
-    const relC = relPool.find((c) => results.get(c.id)?.ok !== false);
-    const regs = pool.filter((c) => c.region === "global" && results.get(c.id)?.ok !== false && !(relC && ((c.topic && c.topic === relC.topic) || overlaps(c, relC))));
+    const relC = relPool.find((c) => results.get(c.id)?.ok !== false && !failedLead.has(c.id));
+    const regs = pool.filter((c) => c.region === "global" && results.get(c.id)?.ok !== false && !failedLead.has(c.id) && !(relC && ((c.topic && c.topic === relC.topic) || overlaps(c, relC))));
     return [...(relC ? [relC] : []), ...regs].filter(canLead).sort(rankCmp)[0]?.id ?? null;
   };
   const roleOf = (id, lid) => (!tiered || lid === null ? "uniform" : id === lid ? "lead" : "brief");
@@ -150,7 +151,18 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
     const role = roleOf(id, leadId());
     return { role, bandTarget: role === "lead" ? targets.lead : role === "brief" ? targets.brief : targets.uniform, ...(role === "uniform" ? {} : { shape: role }) };
   };
-  const writeOne = async (c) => { const o = optsFor(c.id); return { ...(await story(c, { llm, cfg, args, log, bandTarget: o.bandTarget, shape: o.shape })), role: o.role }; };
+  const writeOne = async (c) => {
+    let o = optsFor(c.id);
+    let r = { ...(await story(c, { llm, cfg, args, log, bandTarget: o.bandTarget, shape: o.shape })), role: o.role };
+    // a lead that fails verification is retried once as a brief (the next story is promoted to lead); transport/spend failures are not retried
+    if (o.role === "lead" && !r.ok && r.reason === "verify_failed") {
+      failedLead.add(c.id);
+      log.warn(`lead ${c.id} failed verification; retrying it as a brief`);
+      o = optsFor(c.id);
+      r = { ...(await story(c, { llm, cfg, args, log, bandTarget: o.bandTarget, shape: o.shape })), role: o.role };
+    }
+    return r;
+  };
   // results written for a role the story no longer has (the lead was dropped, the next story moved up) are discarded and rewritten
   const dropStaleRoles = () => {
     let any = false;
@@ -178,7 +190,9 @@ export async function writeStage({ cfg, args, log, paths, llm, storyFn = null, m
   const pickAndWrite = async () => {
     for (;;) {
       const live = pool.filter((c) => results.get(c.id)?.ok !== false && !(rel && c.topic && c.topic === rel.topic) && !overlapsRelease(c)).map((c) => ({ ...c, actionable: results.get(c.id)?.story?.actionable ?? c.actionable }));
-      sel = pickEpisode(live, regularWant(), { maxPerTheme: cfg.scoring.max_per_theme ?? 0, themes: rel ? [byId.get(rel.id).theme] : [] });
+      // the lead is forced into the picks first, so the theme cap and the one-per-topic rule cannot leave an episode without it
+      const lid = leadId();
+      sel = pickEpisode(live, regularWant(), { maxPerTheme: args.n >= 6 ? (cfg.scoring.max_per_theme ?? 0) : 0, themes: rel ? [byId.get(rel.id).theme] : [], lead: live.some((c) => c.id === lid) ? lid : null });
       const todo = sel.picks.filter((c) => !results.has(c.id));
       if (!todo.length) break;
       for (const c of todo) {

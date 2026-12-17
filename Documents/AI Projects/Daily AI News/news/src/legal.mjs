@@ -31,21 +31,40 @@ export const weakHits = (text, legal) => hitsOf(lists(legal).weak, text); // rev
 export const isAttributed = (text, legal) => lists(legal).attribution.test(norm(text));
 // Opener forms that name an outlet ("Per Rappler,", "TechCrunch reports that", "In a report from The Decoder"). Only the listed shapes with the
 // outlet name right in them count, so "per month" or a bare "report" never attributes anything. names: outlet (and wire / second outlet).
+// anchored: the opener must start within the first few characters of the line (line 1 states its source up front, not at the end).
 const openerRes = new WeakMap();
-export function openerAttributed(text, names, legal) {
-  const t = norm(text);
-  const ok = (names ?? []).map((n) => norm(n)).filter((n) => n.length >= 2);
-  if (!ok.length) return false;
-  const key = ok.join("|");
+const nameList = (names) => (names ?? []).map((n) => norm(n)).filter((n) => n.length >= 2);
+function openerRe(ok, legal, extra = []) {
+  const key = ok.join("|") + "#" + extra.length;
   let cache = openerRes.get(legal);
   if (!cache) openerRes.set(legal, cache = new Map());
   let re = cache.get(key);
   if (!re) {
-    const alts = ok.flatMap((n) => (legal.attribution_openers ?? []).map((tpl) => tpl.split("{o}").map((p) => esc(p.toLowerCase())).join(esc(n))));
-    cache.set(key, re = alts.length ? new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${alts.join("|")})(?![\p{L}\p{N}])`, "iu") : /(?!)/);
+    const alts = ok.flatMap((n) => [...(legal.attribution_openers ?? []), ...extra].map((tpl) => tpl.split("{o}").map((p) => esc(p.toLowerCase())).join(esc(n))));
+    cache.set(key, re = alts.length ? new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${alts.join("|")})(?![\p{L}\p{N}])`, "giu") : /(?!)/g);
   }
-  return re.test(t);
+  return re;
 }
+export function openerAttributed(text, names, legal, { anchored = false } = {}) {
+  const ok = nameList(names);
+  if (!ok.length) return false;
+  const re = openerRe(ok, legal);
+  re.lastIndex = 0;
+  const t = norm(text);
+  for (const m of t.matchAll(re)) if (!anchored || m.index <= 3) return true;
+  return false;
+}
+// The text with the attribution phrases that name these outlets blanked out ("Per Rappler,", "According to Reuters, via Rappler"), so the outlet
+// names are not read as story subjects while a company that is the subject of its own outlet's article (Microsoft, OpenAI) still is.
+export function maskAttribution(text, names, legal) {
+  const ok = nameList(names);
+  if (!ok.length) return text;
+  const re = openerRe(ok, legal, ["via {o}"]);
+  re.lastIndex = 0;
+  return String(text).replace(new RegExp(re.source, "giu"), " ");
+}
+// Whole-word mention of an outlet name ("Meta" is not in "metadata", "AP" is not in "happened").
+export const nameIn = (text, name) => { const n = norm(name); return n.length >= 2 && new RegExp(String.raw`(?<![\p{L}\p{N}])${esc(n)}(?![\p{L}\p{N}])`, "iu").test(norm(text)); };
 export const isEvaluative = (text, legal) => lists(legal).evaluative.test(norm(text));
 
 // Named people/companies in a line: acronyms (not CEO/AI...), camelCase, capitalized mid-sentence words, brands.

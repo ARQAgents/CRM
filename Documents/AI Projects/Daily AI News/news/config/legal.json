@@ -129,6 +129,7 @@
   }
  },
  "attribution_openers": [
+  "according to {o}",
   "per {o}",
   "in a report from {o}",
   "in a report by {o}",
