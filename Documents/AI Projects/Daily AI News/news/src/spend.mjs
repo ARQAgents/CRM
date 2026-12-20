@@ -27,6 +27,13 @@ export function readSpend(path) {
   return { entries: j.entries };
 }
 
+// Cap window: "month" counts only entries whose date is in the same YYYY-MM as `date` (PHT run date); anything else = lifetime.
+// An entry with no usable date always counts (fail closed: unknown spend is never free).
+export const periodEntries = (entries, date, period) => {
+  if (period !== "month" || !/^\d{4}-\d{2}/.test(String(date ?? ""))) return entries;
+  const m = String(date).slice(0, 7);
+  return entries.filter((e) => !/^\d{4}-\d{2}/.test(String(e.date ?? "")) || String(e.date).slice(0, 7) === m);
+};
 export const totalUsd = (entries) => round6(entries.reduce((a, e) => a + (Number(e.usd) || 0), 0));
 
 function withLock(path, fn) {
@@ -49,7 +56,7 @@ function withLock(path, fn) {
   try { return fn(); } finally { try { unlinkSync(lock); } catch { /* already gone */ } }
 }
 
-export function createSpend({ path, capUsd, runCapUsd, phpPerUsd, date, runId = "unassigned" }) {
+export function createSpend({ path, capUsd, runCapUsd, phpPerUsd, date, runId = "unassigned", capPeriod = null }) {
   let run = runId;
   const proc = randomBytes(6).toString("hex"); // one process = one run for the per-run cap; gather.json's run_id is only a label
   const open = []; // tickets reserved by this process and not yet settled
@@ -74,7 +81,7 @@ export function createSpend({ path, capUsd, runCapUsd, phpPerUsd, date, runId = 
       if (!Number.isFinite(estUsd) || estUsd < 0) throw closed("bad cost estimate");
       return withLock(path, () => {
         const { entries } = readSpend(path);
-        const total = totalUsd(entries), runTotal = totalUsd(mine(entries));
+        const total = totalUsd(periodEntries(entries, date, capPeriod)), runTotal = totalUsd(mine(entries));
         if (total + estUsd > capUsd) throw refuse(`total ${fmt(total)} + next call up to ${fmt(estUsd)} exceeds cap ${fmt(capUsd)}`);
         if (runTotal + estUsd > runCapUsd) throw refuse(`this run ${fmt(runTotal)} + next call up to ${fmt(estUsd)} exceeds per-run cap ${fmt(runCapUsd)}`);
         const ticket = randomBytes(5).toString("hex");
@@ -101,7 +108,7 @@ export function createSpend({ path, capUsd, runCapUsd, phpPerUsd, date, runId = 
     },
     summary() {
       const entries = readSpend(path).entries;
-      const total = totalUsd(entries), runTotal = totalUsd(mine(entries));
+      const total = totalUsd(periodEntries(entries, date, capPeriod)), runTotal = totalUsd(mine(entries));
       return { run_id: run, run_usd: runTotal, total_usd: total, cap_usd: round6(capUsd), calls: entries.length, total_php: round6(total * phpPerUsd), cap_php: round6(capUsd * phpPerUsd) };
     },
     format() { const s = this.summary(); return `spend: this run ${fmt(s.run_usd)}, total ${fmt(s.total_usd)} of cap ${fmt(s.cap_usd)}`; },

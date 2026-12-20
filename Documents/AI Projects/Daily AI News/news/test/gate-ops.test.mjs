@@ -126,7 +126,7 @@ test("summary: outcome, story counts, spend", () => {
   writeFileSync(spendPath, JSON.stringify({ entries: [{ date: "2026-12-07", usd: 0.0123 }, { date: "2026-12-06", usd: 0.02 }] }));
   const day = { date: "2026-12-07", phase: "PUBLISHED", stories: [{ status: "APPROVED" }, { status: "APPROVED" }, { status: "APPROVED" }, { status: "REJECTED" }] };
   const line = buildSummary(day, { spendPath, llm });
-  assert.match(line, /^SUMMARY 2026-12-07: PUBLISHED\. stories 4: 3 approved, 1 rejected, 0 timed out\. API spend today \$0\.0123 .*total \$0\.0323 of cap \$0\.86\.$/);
+  assert.match(line, /^SUMMARY 2026-12-07: PUBLISHED\. stories 4: 3 approved, 1 rejected, 0 timed out\. API spend today \$0\.0123 .*this month \$0\.0323 of cap \$3\.45\.$/);
   assert.match(buildSummary(day, { spendPath: join(dataDir, "x.json"), llm: { anthropic: null } }), /spend unreadable/);
 });
 

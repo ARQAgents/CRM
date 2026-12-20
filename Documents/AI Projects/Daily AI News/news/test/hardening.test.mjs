@@ -204,7 +204,7 @@ test("B2f spend: exit 5 under --force removes the stale episode, sources and dra
   const data = join(dir, "data");
   const led = readFileSync(join(data, "ledger.jsonl"), "utf8");
   assert.ok(led.includes('"drafted"'));
-  writeFileSync(join(data, "llm-spend.json"), JSON.stringify({ entries: [{ ts: "x", date: "d", run_id: "old", usd: 0.8619 }] }));
+  writeFileSync(join(data, "llm-spend.json"), JSON.stringify({ entries: [{ ts: "x", date: "d", run_id: "old", usd: 3.4482 }] }));
   const r = await cli("run", ["--force"]);
   assert.equal(r.code, 5);
   for (const f of ["episode.json", "caption.txt", "episode.meta.json", "sources.txt"]) assert.equal(existsSync(join(out(), f)), false, f);

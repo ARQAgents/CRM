@@ -1,4 +1,4 @@
-import { readSpend, totalUsd } from "../spend.mjs";
+import { readSpend, totalUsd, periodEntries } from "../spend.mjs";
 import { oneLine } from "./text.mjs";
 
 // The end-of-day line: what the day ended as, how many stories, what the API cost. Spend is read from the ledger the pipeline writes.
@@ -7,8 +7,8 @@ export function buildSummary(day, { spendPath, llm, dryRun = false }, { update =
   try {
     const { entries } = readSpend(spendPath);
     const a = llm.anthropic;
-    const today = totalUsd(entries.filter((e) => e.date === day.date)), total = totalUsd(entries), cap = a.cap_php / a.php_per_usd;
-    spend = `API spend today $${today.toFixed(4)} (PHP ${(today * a.php_per_usd).toFixed(2)}), total $${total.toFixed(4)} of cap $${cap.toFixed(2)}`;
+    const today = totalUsd(entries.filter((e) => e.date === day.date)), total = totalUsd(periodEntries(entries, day.date, a.cap_period)), cap = a.cap_php / a.php_per_usd;
+    spend = `API spend today $${today.toFixed(4)} (PHP ${(today * a.php_per_usd).toFixed(2)}), ${a.cap_period === "month" ? "this month" : "total"} $${total.toFixed(4)} of cap $${cap.toFixed(2)}`;
   } catch (e) { spend = `API spend unreadable (${oneLine(e.message, 80)})`; }
   const st = day.stories ?? [];
   const n = (s) => st.filter((x) => x.status === s).length;

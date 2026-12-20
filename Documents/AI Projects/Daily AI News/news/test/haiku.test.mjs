@@ -31,7 +31,7 @@ async function cli(cmd, flags = [], { env = { ANTHROPIC_API_KEY: KEY }, sdk = fa
   } finally { process.stderr.write = orig; }
 }
 const allFiles = (d) => readdirSync(d).flatMap((f) => { const p = join(d, f); return statSync(p).isDirectory() ? allFiles(p) : [p]; });
-const seed = (usd) => { mkdirSync(join(dir, "data"), { recursive: true }); writeFileSync(spendPath(), JSON.stringify({ entries: [{ ts: "x", date: "2026-01-01", run_id: "old", usd }] })); };
+const seed = (usd) => { mkdirSync(join(dir, "data"), { recursive: true }); writeFileSync(spendPath(), JSON.stringify({ entries: [{ ts: "x", date: DATE, run_id: "old", usd }] })); };
 
 test("run: Haiku episode, every call recorded in the spend ledger, review in meta, key never written", async () => {
   const { code, stderr } = await cli("run");
@@ -63,11 +63,11 @@ test("ledger accumulates across runs; dry runs count; `spend` prints the total",
   const orig = process.stdout.write;
   process.stdout.write = (s) => { printed += s; return true; };
   try { assert.equal(await main(["spend", "--data-dir", join(dir, "data")], { env: {} }), 0); } finally { process.stdout.write = orig; }
-  assert.match(printed, /total \$0\.0056 \(PHP 0\.32\) of cap \$0\.8621 \(PHP 50\.00\)/);
+  assert.match(printed, /total \$0\.0056 \(PHP 0\.32\) of cap \$3\.4483 \(PHP 200\.00\)/);
 });
 
 test("cap: aborts BEFORE a call that would exceed, exit 5, no SDK call, nothing written", async () => {
-  seed(0.8615); // cap is 50/58 = $0.8621; the next call can cost up to ~$0.002
+  seed(3.4477); // cap is 200/58 = $3.4483 (monthly; seed is dated this month); the next call can cost up to ~$0.002
   const { code, stderr } = await cli("run");
   assert.equal(code, 5);
   assert.match(stderr, /spend cap reached/);
@@ -77,7 +77,7 @@ test("cap: aborts BEFORE a call that would exceed, exit 5, no SDK call, nothing 
 });
 
 test("cap: a run can start under the cap and abort mid-run when the next call would cross it", async () => {
-  seed(0.8545); // room for ~1 call only (write worst case ~$0.0063, check ~$0.0083)
+  seed(3.4407); // room for ~1 call only (write worst case ~$0.0063, check ~$0.0083)
   const { code, stderr } = await cli("run");
   assert.equal(code, 5);
   assert.ok(fake.state.calls.length >= 1 && fake.state.calls.length < 8);
