@@ -1,6 +1,7 @@
 import { statfsSync, existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { readSpend, totalUsd } from "../spend.mjs";
+import { readSpend, totalUsd, periodEntries } from "../spend.mjs";
+import { manilaDate } from "./time.mjs";
 import { oneLine, redactErr } from "./text.mjs";
 
 const DAY = 864e5;
@@ -52,8 +53,9 @@ export function createPreflight({ cfg, poster, tg, outRoot, dataDir, env = {}, l
     },
     async spend() {
       const a = llm.anthropic, cap = a.cap_php / a.php_per_usd;
-      const total = totalUsd(readSpend(join(dataDir, "llm-spend.json")).entries); // an unreadable ledger throws: fail closed
-      return cap - total >= a.run_cap_usd ? ["ok", `spend $${total.toFixed(4)} of $${cap.toFixed(2)}`] : ["fail", `spend headroom $${(cap - total).toFixed(4)} is below one run ($${a.run_cap_usd}); cap $${cap.toFixed(2)}`];
+      const total = totalUsd(periodEntries(readSpend(join(dataDir, "llm-spend.json")).entries, manilaDate(Date.now()), a.cap_period)); // an unreadable ledger throws: fail closed
+      const need = a.preflight_reserve_usd ?? a.run_cap_usd, per = a.cap_period === "month" ? " this month" : "";
+      return cap - total >= need ? ["ok", `spend $${total.toFixed(4)}${per} of $${cap.toFixed(2)}`] : ["fail", `spend headroom${per} $${(cap - total).toFixed(4)} is below one run ($${need}); cap $${cap.toFixed(2)}`];
     },
     async tools() {
       const miss = [];

@@ -11,9 +11,11 @@
     "timeout_ms": 120000,
     "retries": 2,
     "retry_delay_ms": 800,
-    "cap_php": 50,
+    "cap_php": 200,
+    "cap_period": "month",
     "php_per_usd": 58,
-    "run_cap_usd": 0.25
+    "run_cap_usd": 0.25,
+    "preflight_reserve_usd": 0.10
   },
   "host": "http://127.0.0.1:11434",
   "num_ctx": 4096,

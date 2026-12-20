@@ -47,7 +47,7 @@ export async function main(argv, { env = process.env, net = realNet, quiet = fal
       log.info(`ledger: ${n} row(s) for ${date} marked ${state}`);
       return EXIT.OK;
     }
-    const mkSpend = (cfg, date, runId) => { const a = cfg.llm.anthropic; return createSpend({ path: join(dataDir, "llm-spend.json"), capUsd: a.cap_php / a.php_per_usd, runCapUsd: a.run_cap_usd, phpPerUsd: a.php_per_usd, date, runId }); };
+    const mkSpend = (cfg, date, runId) => { const a = cfg.llm.anthropic; return createSpend({ path: join(dataDir, "llm-spend.json"), capUsd: a.cap_php / a.php_per_usd, runCapUsd: a.run_cap_usd, phpPerUsd: a.php_per_usd, date, runId, capPeriod: a.cap_period }); };
     if (cmd === "spend") {
       process.stdout.write(`${mkSpend(loadConfig({ env }), "", "none").format()}\n`);
       return EXIT.OK;
