@@ -123,7 +123,10 @@ const run = (fake, c, { lang = "en", ...o } = {}) => processStoryHaiku(c, { llm:
 test("brief shape: the writer is asked for 3-4 sentences ending in a why-it-matters line; default shape is unchanged", async () => {
   const fake = fakeAnthropic();
   await run(fake, mkStory(), { shape: "brief" });
-  assert.match(fake.state.calls[0].system, /3-4 sentences, \d+-\d+ words total\. The LAST sentence is the plain "why it matters" line/);
+  assert.match(fake.state.calls[0].system, /3-4 sentences, \d+-\d+ words total\. The LAST sentence is the "why it matters" line\. Build it ONLY from a consequence the article itself states/);
+  assert.match(fake.state.calls[0].system, /Name who says it inside that same sentence/); // v6.3: the why line carries its own attribution
+  assert.match(fake.state.calls[0].system, /Write each sentence from scratch/); // v6.3: anti-copy wording
+  assert.doesNotMatch(fake.state.calls[0].system, /the outlet notes that/, "the real outlet name is filled in");
   const f2 = fakeAnthropic();
   await run(f2, mkStory());
   assert.match(f2.state.calls[0].system, /4-6 sentences, \d+-\d+ words total/);
